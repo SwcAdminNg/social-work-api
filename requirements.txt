@@ -21,7 +21,7 @@ qrcode==8.0
 boto3==1.35.74
 httpx==0.28.1
 python-multipart==0.0.20
-qstash==3.4.0
+qstash==3.5.0
 gunicorn==23.0.0
 redis==5.2.1
 
