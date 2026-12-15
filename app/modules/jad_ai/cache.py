@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import cache as redis_cache
 from app.core.config import settings
-from app.modules.jad_ai.embeddings import cosine, embed, normalize_question, pack, same_intent, threshold, unpack
+from app.modules.jad_ai.embeddings import THRESHOLD, cosine, embed, normalize_question, pack, same_intent, unpack
 from app.modules.jad_ai.entity import JadCacheEntry
 from app.modules.jad_ai.material import sha
 
@@ -99,11 +99,11 @@ class SemanticCache:
             await self._remember_exact(context_key, question_hash, hit)
             return Lookup(question_hash, exact.embedding_kind, unpack(exact.embedding), hit)
 
-        kind, vector = await embed(question)
+        kind, vector = embed(question)
         best: tuple[float, str, str] | None = None
         for entry_id, entry_question, entry_vector in await self._candidates(item_id, context_key, kind):
             score = cosine(vector, entry_vector)
-            if score >= threshold(kind) and (best is None or score > best[0]) and same_intent(question, entry_question):
+            if score >= THRESHOLD and (best is None or score > best[0]) and same_intent(question, entry_question):
                 best = (score, entry_id, entry_question)
 
         lookup = Lookup(question_hash, kind, vector)
@@ -163,7 +163,7 @@ class SemanticCache:
         suggestions: list[str],
     ) -> JadCacheEntry:
         if not lookup.vector:
-            lookup.kind, lookup.vector = await embed(question)
+            lookup.kind, lookup.vector = embed(question)
         entry = JadCacheEntry(
             item_id=item_id,
             context_key=context_key,

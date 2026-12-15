@@ -450,7 +450,7 @@ Both endpoints support selectable AI providers:
 |---|---|---|
 | `GEMINI` | `gemini-3.7-flash` | `GEMINI_API_KEY` |
 | `OPENAI` | `gpt-4o-mini` | `OPENAI_API_KEY` |
-| `DEEPSEEK` | `deepseek-v4-flash` | `DEEPSEEK_API_KEY` |
+| `DEEPSEEK` | `deepseek-flash` | `DEEPSEEK_API_KEY` |
 
 You can also send a `model` override when the frontend wants to expose a provider's model picker.
 
@@ -592,7 +592,7 @@ GEMINI_MODEL=gemini-3.7-flash
 OPENAI_API_KEY=your-openai-api-key
 OPENAI_MODEL=gpt-4o-mini
 DEEPSEEK_API_KEY=your-deepseek-api-key
-DEEPSEEK_MODEL=deepseek-v4-flash
+DEEPSEEK_MODEL=deepseek-flash
 ```
 
 Optional limits/config:

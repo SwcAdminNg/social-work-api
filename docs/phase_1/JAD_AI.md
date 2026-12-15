@@ -34,9 +34,8 @@ limit), 503 (not configured).
   first in a chat, or a tapped suggestion) are matched against earlier answers
   for the same lesson version: by exact wording via Redis, then in Postgres, then
   by meaning using embeddings. Matches are guarded so "X" never matches "not X"
-  and "step 2" never matches "step 3". Embeddings use OpenAI
-  (`JAD_AI_EMBEDDING_MODEL`, 256 dimensions) when `OPENAI_API_KEY` is set, and a
-  built-in lexical embedding otherwise. Any change to the lesson, the quiz
+  and "step 2" never matches "step 3". The embedding is built
+  in and needs no service (DeepSeek has no embeddings API). Any change to the lesson, the quiz
   question or the prompt (`PROMPT_VERSION`) starts a fresh cache.
 - **DeepSeek prefix caching.** Short lessons are sent whole, with the system
   prompt kept identical between questions, so DeepSeek bills the repeated prefix
@@ -64,5 +63,12 @@ limit), 503 (not configured).
 
 `JAD_AI_ENABLED`, `JAD_AI_MODEL` (empty = `DEEPSEEK_MODEL`),
 `JAD_AI_MAX_MESSAGE_CHARS`, `JAD_AI_MAX_ANSWER_TOKENS`, `JAD_AI_HOURLY_LIMIT`,
-`JAD_AI_DAILY_LIMIT`, `JAD_AI_EMBEDDING_MODEL`, `JAD_AI_CACHE_DAYS`. It needs
-`DEEPSEEK_API_KEY`.
+`JAD_AI_DAILY_LIMIT`, `JAD_AI_CACHE_DAYS`.
+
+`DEEPSEEK_API_KEY` is the only key it uses:
+
+- **Missing** (or blank, or the `.env.example` placeholder): the panel is hidden.
+- **Refused by DeepSeek** (wrong key, or no credit): the learner asking gets a
+  polite error, the reason is logged, and the panel is hidden for 10 minutes
+  before it tries again.
+- **DeepSeek down or slow**: that answer fails politely; nothing is hidden.

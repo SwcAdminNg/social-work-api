@@ -57,25 +57,6 @@ async def test_deleted_courses_leave_every_tab(client, make_user, monkeypatch):
     assert (await tabs())[0][4] == 3
 
 
-async def test_a_rejected_openai_key_is_not_tried_on_every_question(monkeypatch):
-    import httpx
-
-    from app.modules.jad_ai import embeddings
-
-    calls = []
-
-    async def post(self, url, **kwargs):
-        calls.append(url)
-        return httpx.Response(401, request=httpx.Request("POST", url))
-
-    monkeypatch.setattr(httpx.AsyncClient, "post", post)
-    monkeypatch.setattr(settings, "openai_api_key", "bad-key")
-    monkeypatch.setattr(embeddings, "_rejected_until", 0.0)
-    for _ in range(3):
-        assert (await embeddings.embed("What is safeguarding?"))[0] == embeddings.LOCAL_KIND
-    assert len(calls) == 1
-
-
 async def test_a_deleted_course_leaves_the_cart(client, make_user, monkeypatch):
     monkeypatch.setattr(settings, "content_governance_enabled", False)
     _, teacher = await make_user("Cartteach", UserTypeEnum.INSTRUCTOR)

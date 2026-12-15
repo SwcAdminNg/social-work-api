@@ -1,7 +1,7 @@
 from functools import lru_cache
 from urllib.parse import quote
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -148,7 +148,7 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4o-mini"
     openai_api_base_url: str = "https://api.openai.com/v1"
     deepseek_api_key: str = ""
-    deepseek_model: str = "deepseek-v4-flash"
+    deepseek_model: str = "deepseek-flash"
     deepseek_api_base_url: str = "https://api.deepseek.com"
     gemini_timeout_seconds: int = 60
     assessment_ai_max_file_size_bytes: int = 10 * 1024 * 1024
@@ -167,9 +167,6 @@ class Settings(BaseSettings):
     jad_ai_max_answer_tokens: int = 900
     jad_ai_hourly_limit: int = 40
     jad_ai_daily_limit: int = 150
-    # Neural embeddings for the semantic cache when an OpenAI key is set; otherwise
-    # a built-in lexical embedding is used (no extra service needed).
-    jad_ai_embedding_model: str = "text-embedding-3-small"
     jad_ai_cache_days: int = 30
 
     # Learning content governance (see app/modules/governance). Off by default:
@@ -179,6 +176,13 @@ class Settings(BaseSettings):
     content_governance_enabled: bool = False
     # Days a reviewer has to act on a stage before it shows as overdue.
     review_sla_days: int = 5
+
+    @field_validator("gemini_api_key", "openai_api_key", "deepseek_api_key")
+    @classmethod
+    def _clean_ai_key(cls, value: str) -> str:
+        """Drop stray spaces or quotes, and read a blank or .env.example placeholder as "no key"."""
+        value = value.strip().strip("\"'").strip()
+        return "" if value.lower().startswith("your-") else value
 
     @model_validator(mode="after")
     def _require_database_config(self) -> "Settings":

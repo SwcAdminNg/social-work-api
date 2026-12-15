@@ -255,14 +255,14 @@ class JadService:
 
         return (
             JadStateDTO(
-                available=llm.is_configured(),
+                available=llm.is_available(),
                 lesson_kind=scope.kind,
                 first_name=user.first_name,
                 suggestions=suggestions,
                 messages=messages,
                 max_message_chars=settings.jad_ai_max_message_chars,
             ),
-            needs_warmup and llm.is_configured(),
+            needs_warmup and llm.is_available(),
         )
 
     @staticmethod
@@ -352,7 +352,7 @@ class JadService:
         self, user: User, course_id: uuid.UUID, item_id: uuid.UUID, payload: JadAskDTO
     ) -> PreparedTurn:
         scope = await self._scope(user.id, course_id, item_id)
-        if not llm.is_configured():
+        if not llm.is_available():
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "JAD AI is not available right now")
         question = guard.clean_input(payload.message, settings.jad_ai_max_message_chars)
         if not question:

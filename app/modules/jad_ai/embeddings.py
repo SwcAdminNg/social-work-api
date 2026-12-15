@@ -1,26 +1,17 @@
-"""Text embeddings for the semantic answer cache and for picking relevant passages.
+"""Built-in text embeddings for matching questions and picking relevant passages.
 
-With an OpenAI key, questions are embedded with `jad_ai_embedding_model` (256
-dimensions, which keeps vectors small and comparisons fast). Without one, or if the
-call fails, a built-in lexical embedding is used: stemmed words, word pairs and
-character n-grams hashed into 256 dimensions. It needs no service and catches
-rewordings like "summarise this" / "give me a summary of this".
+A lexical embedding: stemmed words, word pairs and character n-grams hashed into
+256 dimensions. It needs no service or API key (DeepSeek, which writes JAD AI's
+answers, offers no embeddings) and catches rewordings like "summarise this" /
+"give me a summary of this".
 
 Vectors are only ever compared with vectors of the same `kind`.
 """
 
 import hashlib
-import logging
 import math
 import re
-import time
 from array import array
-
-import httpx
-
-from app.core.config import settings
-
-logger = logging.getLogger(__name__)
 
 DIMS = 256
 LOCAL_KIND = "local-hash-v1"
@@ -117,9 +108,8 @@ def unpack(data: bytes) -> list[float]:
     return values.tolist()
 
 
-def threshold(kind: str) -> float:
-    """How close two questions must be to share an answer."""
-    return 0.82 if kind == LOCAL_KIND else 0.90
+# How close two questions must be to share an answer.
+THRESHOLD = 0.82
 
 
 def same_intent(a: str, b: str) -> bool:
@@ -131,31 +121,5 @@ def same_intent(a: str, b: str) -> bool:
     return {t for t in ta if t.isdigit()} == {t for t in tb if t.isdigit()}
 
 
-# Set when OpenAI rejects our key, so a bad key doesn't slow down every question.
-_rejected_until = 0.0
-_REJECTED_PAUSE_SECONDS = 3600
-
-
-async def embed(text: str) -> tuple[str, list[float]]:
-    global _rejected_until
-    if settings.openai_api_key and settings.jad_ai_embedding_model and time.monotonic() >= _rejected_until:
-        try:
-            async with httpx.AsyncClient(timeout=4.0) as client:
-                response = await client.post(
-                    f"{settings.openai_api_base_url.rstrip('/')}/embeddings",
-                    headers={"Authorization": f"Bearer {settings.openai_api_key}"},
-                    json={"model": settings.jad_ai_embedding_model, "input": text[:2000], "dimensions": DIMS},
-                )
-                if response.status_code in (401, 403):
-                    _rejected_until = time.monotonic() + _REJECTED_PAUSE_SECONDS
-                    logger.error(
-                        "OpenAI rejected OPENAI_API_KEY (%s). Replace or remove it; "
-                        "JAD AI uses its built-in matching meanwhile.", response.status_code,
-                    )
-                    return LOCAL_KIND, local_vector(text)
-                response.raise_for_status()
-            vector = response.json()["data"][0]["embedding"]
-            return f"openai:{settings.jad_ai_embedding_model}:{DIMS}", _unit([float(v) for v in vector])
-        except Exception as exc:  # noqa: BLE001 - the lexical vector is a fine fallback
-            logger.warning("JAD AI embedding call failed, using the built-in one: %s", exc)
+def embed(text: str) -> tuple[str, list[float]]:
     return LOCAL_KIND, local_vector(text)

@@ -112,7 +112,7 @@ POST /courses/items/{item_id}/quiz/ai-generate
 | `provider` | `GEMINI` \| `OPENAI` \| `DEEPSEEK` | `GEMINI` | |
 | `model` | string, 1–100 chars, optional | server default | Override the provider's model. Leave it out unless an admin tells you a specific one. |
 
-Server default models: Gemini `gemini-3.7-flash`, OpenAI `gpt-4o-mini`, DeepSeek `deepseek-v4-flash`. The model actually used is echoed back in the response.
+Server default models: Gemini `gemini-3.7-flash`, OpenAI `gpt-4o-mini`, DeepSeek `deepseek-flash`. The model actually used is echoed back in the response.
 
 ### 5.2 From a document — `ai-autocomplete` (multipart)
 
