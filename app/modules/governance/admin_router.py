@@ -10,6 +10,9 @@ from app.core.database import get_db
 from app.modules.governance.dependencies import require_permission
 from app.modules.governance.dto import (
     StaffMemberRolesDTO,
+    StaffRoleBulkGrantDTO,
+    StaffRoleBulkGrantResultDTO,
+    StaffRoleBulkRevokeDTO,
     StaffRoleGrantDTO,
     StaffRoleGrantViewDTO,
     StaffRoleRevokeDTO,
@@ -75,6 +78,45 @@ async def grant_staff_role(
     service = StaffRoleService(db)
     assignment = await service.grant(payload, current_user)
     return ApiResponse(message="Role granted successfully", data=(await service.present([assignment]))[0])
+
+
+@router.post(
+    "/bulk",
+    response_model=ApiResponse[StaffRoleBulkGrantResultDTO],
+    status_code=status.HTTP_201_CREATED,
+    summary="Grant one person several roles at once, platform-wide or on each listed course. All or nothing; "
+    "roles already held are left as they are (MANAGE_STAFF_ROLES). Audited.",
+)
+async def grant_staff_roles(
+    payload: StaffRoleBulkGrantDTO,
+    current_user: User = Depends(_require_manage_roles),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[StaffRoleBulkGrantResultDTO]:
+    service = StaffRoleService(db)
+    granted, held = await service.grant_many(
+        payload.user_id, payload.roles, payload.course_ids, payload.reason, payload.expires_at, current_user
+    )
+    return ApiResponse(
+        message=f"{len(granted)} role(s) granted successfully",
+        data=StaffRoleBulkGrantResultDTO(
+            granted=await service.present(granted), already_held=await service.present(held)
+        ),
+    )
+
+
+@router.post(
+    "/bulk-revoke",
+    response_model=ApiResponse[list[StaffRoleGrantViewDTO]],
+    summary="Revoke several grants at once; the rows are kept as history (MANAGE_STAFF_ROLES). Audited.",
+)
+async def revoke_staff_roles(
+    payload: StaffRoleBulkRevokeDTO,
+    current_user: User = Depends(_require_manage_roles),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[list[StaffRoleGrantViewDTO]]:
+    service = StaffRoleService(db)
+    rows = await service.revoke_many(payload.assignment_ids, payload.reason, current_user)
+    return ApiResponse(message=f"{len(rows)} role(s) revoked successfully", data=await service.present(rows))
 
 
 @router.post(

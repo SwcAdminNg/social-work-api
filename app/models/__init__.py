@@ -53,6 +53,7 @@ from app.modules.governance.entity import (  # noqa: F401
     CourseRevision,
     CourseVersion,
     GovernanceAuditLog,
+    GovernanceSettings,
     ReviewComment,
     ReviewDecision,
     ReviewEvidence,

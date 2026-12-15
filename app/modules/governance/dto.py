@@ -30,6 +30,24 @@ class StaffRoleGrantDTO(CreateDTO):
     expires_at: datetime | None = None
 
 
+class StaffRoleBulkGrantDTO(CreateDTO):
+    """Several roles for one person in one go, on the whole platform or on each of
+    the given courses."""
+
+    user_id: uuid.UUID
+    roles: list[StaffRoleEnum] = Field(min_length=1, max_length=len(StaffRoleEnum))
+    course_ids: list[uuid.UUID] = Field(
+        default=[], max_length=50, description="Grant every role on each of these courses; empty for platform-wide"
+    )
+    reason: str | None = Field(default=None, max_length=2000)
+    expires_at: datetime | None = None
+
+
+class StaffRoleBulkRevokeDTO(BaseDTO):
+    assignment_ids: list[uuid.UUID] = Field(min_length=1, max_length=200)
+    reason: str | None = Field(default=None, max_length=500)
+
+
 class StaffRoleRevokeDTO(BaseDTO):
     reason: str | None = Field(default=None, max_length=500)
 
@@ -132,6 +150,7 @@ class AuditLogReadDTO(BaseDTO):
     comment: str | None = None
     metadata_json: dict | None = None
     actor: UserSummaryDTO | None = None
+    subject: UserSummaryDTO | None = Field(default=None, description="Staff role entries: whose role changed")
     course_title: str | None = None
 
 
@@ -149,6 +168,28 @@ class StaffRoleGrantViewDTO(StaffRoleAssignmentReadDTO):
     user: UserSummaryDTO | None = None
     course: StaffRoleCourseRefDTO | None = Field(default=None, description="Null for a platform-wide grant")
     granted_by_user: UserSummaryDTO | None = None
+
+
+class StaffRoleBulkGrantResultDTO(BaseDTO):
+    granted: list[StaffRoleGrantViewDTO]
+    already_held: list[StaffRoleGrantViewDTO] = Field(description="Roles the person already had, left unchanged")
+
+
+class GovernanceSettingsDTO(BaseDTO):
+    governance_enabled: bool = Field(description="Whether the approval workflow runs at all (server setting)")
+    allow_single_approver: bool = Field(
+        description="One person may approve every stage, own work included, if they hold the roles"
+    )
+    updated_at: datetime | None = None
+    updated_by: UserSummaryDTO | None = None
+    full_approvers: list[UserSummaryDTO] = Field(
+        description="People whose platform-wide roles cover every review stage"
+    )
+
+
+class GovernanceSettingsUpdateDTO(BaseDTO):
+    allow_single_approver: bool
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class StaffMemberDTO(BaseDTO):
@@ -264,6 +305,9 @@ class RevisionSummaryDTO(BaseDTO):
 
 
 class RevisionDetailDTO(RevisionSummaryDTO):
+    single_approver_allowed: bool = Field(
+        default=False, description="One person may currently approve every stage, own work included"
+    )
     computed_risk: RiskLevelEnum | None = None
     declared_risk: RiskLevelEnum | None = None
     risk_flags: list[str] = []

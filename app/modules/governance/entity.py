@@ -69,6 +69,23 @@ class StaffRoleAssignment(BaseEntity):
     revoke_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
 
+# The settings table holds exactly one row, under this id.
+GOVERNANCE_SETTINGS_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+
+class GovernanceSettings(BaseEntity):
+    """Platform-wide approval workflow settings an admin can change at runtime.
+    One row (GOVERNANCE_SETTINGS_ID); a missing row means the strict defaults."""
+
+    __tablename__ = "governance_settings"
+
+    # Off: the author can't approve their own work and nobody signs off two stages.
+    # On: one person holding the right roles may approve every stage, own work included.
+    allow_single_approver: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+
+
 class GovernanceAuditLog(Base):
     """Append-only record of every governance decision (framework section 7:
     who acted, on what item and version, when, the decision, the rationale and

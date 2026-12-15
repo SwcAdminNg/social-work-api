@@ -79,8 +79,23 @@ Permissions, not job titles, gate every action. A person can hold several roles,
 | `GET` | `/admin/staff-roles?user_id=&role=&course_id=&include_revoked=` | List grants |
 | `POST` | `/admin/staff-roles` | Body: `{ "user_id", "role", "course_id"?, "reason"?, "expires_at"? }`. Omit `course_id` for a platform-wide grant. `409` if the user already holds that role in that scope. |
 | `POST` | `/admin/staff-roles/{assignment_id}/revoke` | Body: `{ "reason"? }`. The row is kept as history. |
+| `POST` | `/admin/staff-roles/bulk` | Grant several roles at once. Body: `{ "user_id", "roles": [], "course_ids"?: [], "reason"?, "expires_at"? }`. Every role is granted on every course listed; leave `course_ids` empty for platform-wide. Returns `{ granted, already_held }`. `409` if nothing was new; `404` (and nothing granted) if a course doesn't exist. |
+| `POST` | `/admin/staff-roles/bulk-revoke` | Revoke several grants at once. Body: `{ "assignment_ids": [], "reason"? }`. |
 
 Grants and revocations are audited, and the user gets a `ROLE_CHANGED` notification.
+
+A bulk grant or revoke sends one notification naming every role. A role whose grant has expired can be granted again.
+
+### 1.3 Letting one person approve everything (MANAGE_STAFF_ROLES)
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/governance/settings` | `{ governance_enabled, allow_single_approver, updated_at, updated_by, full_approvers }`. `full_approvers` lists people whose platform-wide roles cover every review stage. |
+| `PATCH` | `/governance/settings` | Body: `{ "allow_single_approver": true, "reason"? }`. Audited as `SINGLE_APPROVER_ENABLED` / `SINGLE_APPROVER_DISABLED`. |
+
+`allow_single_approver` is `false` by default. When it's `true`, the separation-of-duties rules in section 3.4 are lifted, for essay marks too: people may approve their own work and approve more than one stage. Everything else still applies: each stage needs its role, stages are decided in order, and an assigned stage belongs to its assignee.
+
+The setting is read on every decision. Turning it off in the middle of a review brings the rules back for the stages that are left; earlier approvals stand. A decision that only passed because of the switch has `single_approver` (`OWN_WORK` or `SECOND_SIGNOFF`) in its audit `metadata_json`.
 
 Bootstrapping from a deploy shell: `python -m app.scripts.bootstrap_governance HEAD_OF_LEARNING director@example.org`.
 
@@ -221,11 +236,11 @@ Decision body:
 | `REJECTED` | Closed. `comment` is required. |
 | `ESCALATED` | Raise the risk (`escalate_to`) and/or add `flags`. The extra stages are inserted (e.g. a quick approval becomes the full path). `comment` is required. |
 
-**Separation of duties** is enforced on every decision:
+**Separation of duties** is enforced on every decision, unless an admin has turned on `allow_single_approver` (section 1.3). A revision's `single_approver_allowed` says whether it's on:
 - Contributors (the author and anyone who edited the working copy) can't approve any stage.
 - One person can't approve two different stages of the same revision.
 - An assigned stage can only be decided by its assignee.
-- Force-approval still can't be used on your own work.
+- Force-approval can't be used on your own work.
 
 ### 3.5 Publishing (PUBLISH_CONTENT)
 
@@ -285,6 +300,7 @@ Courses published before governance existed start at **1.0 (baseline)**. Run `py
 
 Each row records:
 - `actor_id` and the actor's permission codes at that moment;
+- `subject`, on staff role entries: the person whose role changed;
 - the entity, course, revision and version label;
 - `action` (e.g. `SUBMITTED`, `DECISION_APPROVED`, `FORCE_APPROVED`, `PUBLISHED`, `COURSE_ARCHIVED`, `STAFF_ROLE_GRANTED`, `RESULT_PUBLISHED`);
 - `from_status` → `to_status`, `comment` and `metadata_json`.

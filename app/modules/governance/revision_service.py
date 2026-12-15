@@ -65,6 +65,7 @@ from app.modules.governance.workflow import (
     check_can_claim,
     check_can_decide,
     check_can_force_approve,
+    independence_issue,
     current_stage,
     derive_status,
     previous_reviewed_stage,
@@ -178,7 +179,11 @@ class RevisionService:
                 ReviewStageStatusEnum.APPROVED, ReviewStageStatusEnum.APPROVED_WITH_CONDITIONS
             ):
                 approvals.setdefault(stage.decided_by, set()).add(stage.stage)
-        return DecisionContext(contributors=await self.contributor_ids(revision), approvals_by_user=approvals)
+        return DecisionContext(
+            contributors=await self.contributor_ids(revision),
+            approvals_by_user=approvals,
+            allow_single_approver=await self.permissions.single_approver_allowed(),
+        )
 
     async def current_version(self, course: Course) -> CourseVersion | None:
         if course.current_version_id is None:
@@ -317,6 +322,8 @@ class RevisionService:
         pool: list[uuid.UUID] = []
         for permission in STAGE_PERMISSIONS[stage.stage]:
             pool += await self.permissions.user_ids_with_permission(permission, course)
+        if context.allow_single_approver:
+            return list(dict.fromkeys(pool))
         excluded = context.contributors | {
             uid for uid, stages in context.approvals_by_user.items() if stages - {stage.stage}
         }
@@ -638,6 +645,8 @@ class RevisionService:
         except GovernanceRuleError as exc:
             raise _rule_error(exc)
 
+        # Only possible while an admin allows a single approver; kept on the record.
+        unreviewed = independence_issue(actor.id, stage.stage, context)
         from_status = revision.status
         now = datetime.now(timezone.utc)
         returned_to: dict = {}
@@ -750,6 +759,7 @@ class RevisionService:
         self._record(
             revision, actor, f"DECISION_{decision.value}", from_status, perms, comment,
             stage=stage.stage.value, round=revision.round, conditions=payload.conditions, **returned_to,
+            **({"single_approver": unreviewed.code} if unreviewed else {}),
         )
         await self._commit(revision)
         return revision
@@ -810,7 +820,7 @@ class RevisionService:
         perms = await self.permissions.permissions(actor, course)
         if PermissionEnum.FORCE_APPROVE not in perms:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the Head of Learning can override risk")
-        if actor.id in await self.contributor_ids(revision):
+        if actor.id in await self.contributor_ids(revision) and not await self.permissions.single_approver_allowed():
             raise HTTPException(status.HTTP_403_FORBIDDEN, "You contributed to this revision")
         if revision.risk_flags and payload.level != RiskLevelEnum.HIGH:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "A flagged revision must stay HIGH risk")

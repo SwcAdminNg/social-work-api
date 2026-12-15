@@ -20,6 +20,7 @@ from app.modules.governance.workflow import (
     check_can_force_approve,
     current_stage,
     derive_status,
+    independence_issue,
     insert_stages,
     previous_reviewed_stage,
 )
@@ -230,3 +231,26 @@ def test_previous_stage_ignores_superseded_and_unsigned_stages():
         StageView(St.COURSE_LEAD_APPROVAL, SS.PENDING, 3, id=uuid.uuid4()),
     ]
     assert previous_reviewed_stage(views, views[2]) is None
+
+
+# -- single approver switch -----------------------------------------------------
+
+
+def test_single_approver_lifts_independence_but_not_permission_or_assignment():
+    context = DecisionContext(
+        contributors={AUTHOR}, approvals_by_user={AUTHOR: {St.ACADEMIC_REVIEW}}, allow_single_approver=True
+    )
+    qa = stages((St.QA_REVIEW, SS.PENDING))[0]
+    check_can_decide(AUTHOR, {P.QA_REVIEW}, qa, context)
+    check_can_claim(AUTHOR, {P.QA_REVIEW}, qa, context)
+    check_can_force_approve(AUTHOR, {P.FORCE_APPROVE}, context, "Only reviewer available this month")
+    # The rule that was set aside is still reported, for the audit trail.
+    assert independence_issue(AUTHOR, St.QA_REVIEW, context).code == "OWN_WORK"
+
+    with pytest.raises(GovernanceRuleError) as exc:
+        check_can_decide(AUTHOR, {P.ACADEMIC_REVIEW}, qa, context)
+    assert exc.value.code == "MISSING_PERMISSION"
+    qa.assigned_reviewer_id = EDITOR
+    with pytest.raises(GovernanceRuleError) as exc:
+        check_can_decide(AUTHOR, {P.QA_REVIEW}, qa, context)
+    assert exc.value.code == "ASSIGNED_TO_OTHER"

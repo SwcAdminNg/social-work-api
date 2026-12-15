@@ -158,6 +158,9 @@ Full request and response shapes are in the `docs/phase_3/` references linked fr
 | `GET` | `/admin/staff-roles?user_id=&role=&course_id=&include_revoked=` | List grants |
 | `POST` | `/admin/staff-roles` | Grant a role: `{ user_id, role, course_id?, reason?, expires_at? }`. Omit `course_id` for a platform-wide grant. |
 | `POST` | `/admin/staff-roles/{assignment_id}/revoke` | Revoke: `{ reason? }` |
+| `POST` | `/admin/staff-roles/bulk` | Grant several roles at once: `{ user_id, roles, course_ids?, reason?, expires_at? }` |
+| `POST` | `/admin/staff-roles/bulk-revoke` | Revoke several at once: `{ assignment_ids, reason? }` |
+| `GET` / `PATCH` | `/governance/settings` | The "let one person approve everything" switch: `{ allow_single_approver, reason? }` |
 | `GET` | `/governance/me/permissions?course_id=` | The caller's roles and permissions |
 
 Available roles:
@@ -171,7 +174,7 @@ Available roles:
 - `HEAD_OF_LEARNING`
 - `PLATFORM_ADMIN`
 
-**Suggested UI:** a "Staff roles" screen with a user picker, a role dropdown and an optional course picker.
+**Suggested UI:** a "Staff roles" screen with a user picker, role checkboxes and an optional course picker.
 
 ### 3.2 Approval Centre
 

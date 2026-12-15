@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.modules.course.entity import Course
-from app.modules.governance.entity import StaffRoleAssignment
+from app.modules.governance.entity import GOVERNANCE_SETTINGS_ID, GovernanceSettings, StaffRoleAssignment
 from app.modules.governance.permissions import (
     ALL_PERMISSIONS,
     ROLE_PERMISSIONS,
@@ -53,6 +53,18 @@ class PermissionService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
         self._assignments: dict[uuid.UUID, list[StaffRoleAssignment]] = {}
+        self._single_approver: bool | None = None
+
+    async def single_approver_allowed(self) -> bool:
+        """Whether an admin has switched on one-person approval, which lifts the
+        separation-of-duties rules (never the role requirements). Read once per
+        service instance, so listing many revisions costs one query."""
+        if self._single_approver is None:
+            stmt = select(GovernanceSettings.allow_single_approver).where(
+                GovernanceSettings.id == GOVERNANCE_SETTINGS_ID
+            )
+            self._single_approver = bool((await self.session.execute(stmt)).scalar_one_or_none())
+        return self._single_approver
 
     async def _active_assignments(self, user_id: uuid.UUID) -> list[StaffRoleAssignment]:
         if user_id not in self._assignments:

@@ -6,6 +6,7 @@ from typing import Sequence
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.pagination import PaginationParams
@@ -45,84 +46,183 @@ class StaffRoleService:
         self.audit = AuditService(session)
 
     async def grant(self, payload: StaffRoleGrantDTO, actor: User) -> StaffRoleAssignment:
-        await self.permissions.ensure(actor, PermissionEnum.MANAGE_STAFF_ROLES)
+        granted, _ = await self.grant_many(
+            payload.user_id,
+            [payload.role],
+            [payload.course_id] if payload.course_id else [],
+            payload.reason,
+            payload.expires_at,
+            actor,
+        )
+        return granted[0]
 
-        user = await UserRepository(self.session).get_by_id(payload.user_id)
+    async def grant_many(
+        self,
+        user_id: uuid.UUID,
+        roles: Sequence[StaffRoleEnum],
+        course_ids: Sequence[uuid.UUID],
+        reason: str | None,
+        expires_at: datetime | None,
+        actor: User,
+    ) -> tuple[list[StaffRoleAssignment], list[StaffRoleAssignment]]:
+        """Grant every role in every scope (the listed courses, or the platform when
+        none are given) in one transaction. Returns (granted, already held); 409 when
+        there was nothing new to grant."""
+        await self.permissions.ensure(actor, PermissionEnum.MANAGE_STAFF_ROLES)
+        roles = list(dict.fromkeys(roles))
+        scopes: list[uuid.UUID | None] = list(dict.fromkeys(course_ids)) or [None]
+        now = datetime.now(timezone.utc)
+
+        user = await UserRepository(self.session).get_by_id(user_id)
         if user is None or not user.is_active:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
-        if payload.course_id is not None and await CourseRepository(self.session).get_by_id(payload.course_id) is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Course not found")
-        if payload.expires_at is not None and payload.expires_at <= datetime.now(timezone.utc):
+        for course_id in scopes:
+            if course_id is not None and await CourseRepository(self.session).get_by_id(course_id) is None:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "Course not found")
+        if expires_at is not None and expires_at <= now:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "expires_at must be in the future")
 
-        existing_stmt = select(StaffRoleAssignment).where(
-            StaffRoleAssignment.user_id == payload.user_id,
-            StaffRoleAssignment.role == payload.role,
-            StaffRoleAssignment.course_id.is_(None)
-            if payload.course_id is None
-            else StaffRoleAssignment.course_id == payload.course_id,
-            StaffRoleAssignment.revoked_at.is_(None),
-            StaffRoleAssignment.deleted_at.is_(None),
-        )
-        if (await self.session.execute(existing_stmt)).scalar_one_or_none() is not None:
-            raise HTTPException(status.HTTP_409_CONFLICT, "This user already holds that role for that scope")
+        rows = (
+            await self.session.execute(
+                select(StaffRoleAssignment).where(
+                    StaffRoleAssignment.user_id == user_id,
+                    StaffRoleAssignment.role.in_(roles),
+                    StaffRoleAssignment.revoked_at.is_(None),
+                    StaffRoleAssignment.deleted_at.is_(None),
+                )
+            )
+        ).scalars().all()
+        existing = {(r.role, r.course_id): r for r in rows}
 
-        assignment = StaffRoleAssignment(
-            user_id=payload.user_id,
-            role=payload.role,
-            course_id=payload.course_id,
-            granted_by=actor.id,
-            reason=payload.reason,
-            expires_at=payload.expires_at,
-            created_by=actor.id,
-        )
-        self.session.add(assignment)
-        await self.session.flush()
-        self.audit.record(
-            actor_id=actor.id,
-            action="STAFF_ROLE_GRANTED",
-            entity_type=AuditEntityTypeEnum.STAFF_ROLE,
-            entity_id=assignment.id,
-            course_id=payload.course_id,
-            comment=payload.reason,
-            actor_permissions=await self.permissions.permissions(actor),
-            metadata={"user_id": str(payload.user_id), "role": payload.role.value},
-        )
+        held: list[StaffRoleAssignment] = []
+        wanted: list[tuple[StaffRoleEnum, uuid.UUID | None]] = []
+        for course_id in scopes:
+            for role in roles:
+                current = existing.get((role, course_id))
+                if current is not None and (current.expires_at is None or current.expires_at > now):
+                    held.append(current)
+                    continue
+                if current is not None:
+                    # Lapsed but never revoked: close it, so the role can be given again.
+                    current.revoked_at = now
+                    current.revoked_by = actor.id
+                    current.revoke_reason = "Expired"
+                    current.updated_by = actor.id
+                wanted.append((role, course_id))
+        if not wanted:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "This user already holds that role for that scope"
+                if len(held) == 1
+                else "This user already holds all of those roles there",
+            )
+
+        actor_permissions = await self.permissions.permissions(actor)
+        granted = [
+            StaffRoleAssignment(
+                user_id=user_id,
+                role=role,
+                course_id=course_id,
+                granted_by=actor.id,
+                reason=reason,
+                expires_at=expires_at,
+                created_by=actor.id,
+            )
+            for role, course_id in wanted
+        ]
+        try:
+            await self.session.flush()  # close lapsed rows before the unique index sees the new ones
+            self.session.add_all(granted)
+            await self.session.flush()
+        except IntegrityError:
+            await self.session.rollback()
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Someone else just changed this person's roles. Refresh and try again."
+            )
+        for assignment in granted:
+            self.audit.record(
+                actor_id=actor.id,
+                action="STAFF_ROLE_GRANTED",
+                entity_type=AuditEntityTypeEnum.STAFF_ROLE,
+                entity_id=assignment.id,
+                course_id=assignment.course_id,
+                comment=reason,
+                actor_permissions=actor_permissions,
+                metadata={"user_id": str(user_id), "role": assignment.role.value},
+            )
         await self.session.commit()
-        await self.session.refresh(assignment)
+        for assignment in granted:
+            await self.session.refresh(assignment)
 
-        await self._notify(user, f"You were given the {_label(payload.role.value)} role", payload.course_id)
-        return assignment
+        names = _join(dict.fromkeys(_label(a.role.value) for a in granted))
+        await self._notify(
+            user,
+            f"You were given the {names} role{'s' if len({a.role for a in granted}) > 1 else ''}",
+            [a.course_id for a in granted],
+        )
+        return granted, held
 
     async def revoke(self, assignment_id: uuid.UUID, reason: str | None, actor: User) -> StaffRoleAssignment:
+        return (await self.revoke_many([assignment_id], reason, actor))[0]
+
+    async def revoke_many(
+        self, assignment_ids: Sequence[uuid.UUID], reason: str | None, actor: User
+    ) -> list[StaffRoleAssignment]:
+        """Revoke every listed grant in one transaction, or none of them."""
         await self.permissions.ensure(actor, PermissionEnum.MANAGE_STAFF_ROLES)
-        assignment = await self.session.get(StaffRoleAssignment, assignment_id)
-        if assignment is None or assignment.deleted_at is not None:
+        ids = list(dict.fromkeys(assignment_ids))
+        rows = {
+            r.id: r
+            for r in (
+                await self.session.execute(
+                    select(StaffRoleAssignment).where(
+                        StaffRoleAssignment.id.in_(ids), StaffRoleAssignment.deleted_at.is_(None)
+                    )
+                )
+            ).scalars()
+        }
+        if len(rows) != len(ids):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Role assignment not found")
-        if assignment.revoked_at is not None:
+        if any(r.revoked_at is not None for r in rows.values()):
             raise HTTPException(status.HTTP_409_CONFLICT, "Role assignment is already revoked")
 
-        assignment.revoked_at = datetime.now(timezone.utc)
-        assignment.revoked_by = actor.id
-        assignment.revoke_reason = reason
-        assignment.updated_by = actor.id
-        self.audit.record(
-            actor_id=actor.id,
-            action="STAFF_ROLE_REVOKED",
-            entity_type=AuditEntityTypeEnum.STAFF_ROLE,
-            entity_id=assignment.id,
-            course_id=assignment.course_id,
-            comment=reason,
-            actor_permissions=await self.permissions.permissions(actor),
-            metadata={"user_id": str(assignment.user_id), "role": assignment.role.value},
-        )
+        assignments = [rows[i] for i in ids]
+        now = datetime.now(timezone.utc)
+        actor_permissions = await self.permissions.permissions(actor)
+        for assignment in assignments:
+            assignment.revoked_at = now
+            assignment.revoked_by = actor.id
+            assignment.revoke_reason = reason
+            assignment.updated_by = actor.id
+            self.audit.record(
+                actor_id=actor.id,
+                action="STAFF_ROLE_REVOKED",
+                entity_type=AuditEntityTypeEnum.STAFF_ROLE,
+                entity_id=assignment.id,
+                course_id=assignment.course_id,
+                comment=reason,
+                actor_permissions=actor_permissions,
+                metadata={"user_id": str(assignment.user_id), "role": assignment.role.value},
+            )
         await self.session.commit()
-        await self.session.refresh(assignment)
+        for assignment in assignments:
+            await self.session.refresh(assignment)
 
-        user = await UserRepository(self.session).get_by_id(assignment.user_id)
-        if user is not None:
-            await self._notify(user, f"Your {_label(assignment.role.value)} role was removed", assignment.course_id)
-        return assignment
+        by_user: dict[uuid.UUID, list[StaffRoleAssignment]] = {}
+        for assignment in assignments:
+            by_user.setdefault(assignment.user_id, []).append(assignment)
+        for user_id, removed in by_user.items():
+            user = await UserRepository(self.session).get_by_id(user_id)
+            if user is None:
+                continue
+            names = _join(dict.fromkeys(_label(a.role.value) for a in removed))
+            many = len({a.role for a in removed}) > 1
+            await self._notify(
+                user,
+                f"Your {names} role{'s were' if many else ' was'} removed",
+                [a.course_id for a in removed],
+            )
+        return assignments
 
     # -- read models for the admin UI ------------------------------------------------
 
@@ -245,17 +345,27 @@ class StaffRoleService:
             )
         return members, total
 
-    async def _notify(self, user: User, title: str, course_id: uuid.UUID | None) -> None:
-        scope = "for one course" if course_id else "across the platform"
+    async def _notify(self, user: User, title: str, course_ids: Sequence[uuid.UUID | None]) -> None:
+        courses = {c for c in course_ids if c is not None}
+        if not courses:
+            scope = "across the platform"
+        else:
+            scope = "for one course" if len(courses) == 1 else f"for {len(courses)} courses"
         try:
             await NotificationService(self.session).notify_many(
                 [user.id], NotificationTypeEnum.ROLE_CHANGED, title,
                 f"This applies {scope}.", "/dashboard/approval-centre",
-                {"course_id": str(course_id) if course_id else None},
+                {"course_id": str(next(iter(courses))) if len(courses) == 1 else None},
             )
         except Exception as exc:  # a notification failure must never undo the grant
             logger.warning("Failed to notify user %s of a role change: %s", user.id, exc)
 
 
 def _label(value: str) -> str:
-    return value.replace("_", " ").title()
+    return value.replace("_", " ").title().replace("Qa ", "QA ")
+
+
+def _join(names) -> str:
+    """"A", "A and B", "A, B and C"."""
+    names = list(names)
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"

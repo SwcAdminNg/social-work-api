@@ -83,6 +83,9 @@ class DecisionContext:
     contributors: set[uuid.UUID]  # author + every editor of the working copy
     # user id -> stages they approved on this revision, across all rounds
     approvals_by_user: dict[uuid.UUID, set[ReviewStageEnum]] = field(default_factory=dict)
+    # Admin switch (governance_settings): one person may approve every stage, own
+    # work included. Role, assignment and stage-order rules still apply.
+    allow_single_approver: bool = False
 
 
 def current_stage(stages: list[StageView]) -> StageView | None:
@@ -152,6 +155,27 @@ def assessment_status_for(stages: list[StageView]) -> AssessmentDesignStatusEnum
     return _ASSESSMENT_STATUS[current.stage]
 
 
+def independence_issue(
+    actor_id: uuid.UUID, stage: ReviewStageEnum, context: DecisionContext
+) -> GovernanceRuleError | None:
+    """The separation-of-duties rule `actor_id` would break by deciding `stage`,
+    if any - reported whether or not the single-approver switch excuses it, so the
+    audit trail can mark decisions that had no independent reviewer."""
+    if actor_id in context.contributors:
+        return GovernanceRuleError(
+            "OWN_WORK", "You contributed to this revision, so you can't approve any stage of it"
+        )
+    other_stages = context.approvals_by_user.get(actor_id, set()) - {stage}
+    if other_stages:
+        return GovernanceRuleError(
+            "SECOND_SIGNOFF",
+            "You already approved another stage of this revision ("
+            + ", ".join(sorted(s.value.replace("_", " ").lower() for s in other_stages))
+            + "); an independent reviewer must decide this one",
+        )
+    return None
+
+
 def check_can_decide(
     actor_id: uuid.UUID,
     actor_permissions: set[PermissionEnum],
@@ -165,6 +189,8 @@ def check_can_decide(
     3. Has not approved a *different* stage of this revision (in any round) -
        one person can't supply two independent sign-offs.
     4. If the stage is assigned, is the assignee.
+
+    Rules 2 and 3 are lifted while an admin allows a single approver.
     """
     if stage.status not in STAGE_OPEN_STATUSES:
         raise GovernanceRuleError("STAGE_NOT_OPEN", "This stage is not awaiting a decision")
@@ -174,18 +200,9 @@ def check_can_decide(
             f"Deciding {stage.stage.value} requires "
             + " or ".join(p.value for p in sorted(STAGE_PERMISSIONS[stage.stage], key=lambda p: p.value)),
         )
-    if actor_id in context.contributors:
-        raise GovernanceRuleError(
-            "OWN_WORK", "You contributed to this revision, so you can't approve any stage of it"
-        )
-    other_stages = context.approvals_by_user.get(actor_id, set()) - {stage.stage}
-    if other_stages:
-        raise GovernanceRuleError(
-            "SECOND_SIGNOFF",
-            "You already approved another stage of this revision ("
-            + ", ".join(sorted(s.value for s in other_stages))
-            + "); an independent reviewer must decide this one",
-        )
+    issue = independence_issue(actor_id, stage.stage, context)
+    if issue is not None and not context.allow_single_approver:
+        raise issue
     if stage.assigned_reviewer_id is not None and stage.assigned_reviewer_id != actor_id:
         raise GovernanceRuleError("ASSIGNED_TO_OTHER", "This stage is assigned to another reviewer")
 
@@ -230,7 +247,7 @@ def check_can_force_approve(
 ) -> None:
     if PermissionEnum.FORCE_APPROVE not in actor_permissions:
         raise GovernanceRuleError("MISSING_PERMISSION", "Force approval requires FORCE_APPROVE (Head of Learning)")
-    if actor_id in context.contributors:
+    if actor_id in context.contributors and not context.allow_single_approver:
         raise GovernanceRuleError("OWN_WORK", "You contributed to this revision, so you can't force-approve it")
     if not justification or len(justification.strip()) < 20:
         raise GovernanceRuleError(

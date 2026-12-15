@@ -15,10 +15,17 @@ from app.modules.course.entity import Course
 from app.modules.course.repository import CourseRepository
 from app.modules.governance.audit_service import AuditEntityTypeEnum, AuditService
 from app.modules.governance.dependencies import require_permission
-from app.modules.governance.dto import AuditLogReadDTO, EffectiveRoleDTO, MyPermissionsDTO
+from app.modules.governance.dto import (
+    AuditLogReadDTO,
+    EffectiveRoleDTO,
+    GovernanceSettingsDTO,
+    GovernanceSettingsUpdateDTO,
+    MyPermissionsDTO,
+)
 from app.modules.governance.permission_service import PermissionService
 from app.modules.governance.permissions import PermissionEnum
 from app.modules.governance.presenter import UserDirectory
+from app.modules.governance.settings_service import GovernanceSettingsService
 from app.modules.user.entity import User
 
 router = APIRouter(prefix="/governance", tags=["Governance"], route_class=NoNullAPIRoute)
@@ -53,6 +60,36 @@ async def get_my_permissions(
 
 
 @router.get(
+    "/settings",
+    response_model=ApiResponse[GovernanceSettingsDTO],
+    summary="Approval workflow settings, and who could approve every stage alone (MANAGE_STAFF_ROLES)",
+)
+async def get_governance_settings(
+    current_user: User = Depends(require_permission(PermissionEnum.MANAGE_STAFF_ROLES)),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[GovernanceSettingsDTO]:
+    return ApiResponse(
+        message="Settings retrieved successfully", data=await GovernanceSettingsService(db).read()
+    )
+
+
+@router.patch(
+    "/settings",
+    response_model=ApiResponse[GovernanceSettingsDTO],
+    summary="Allow or stop one person approving every stage (MANAGE_STAFF_ROLES). Audited.",
+)
+async def update_governance_settings(
+    payload: GovernanceSettingsUpdateDTO,
+    current_user: User = Depends(require_permission(PermissionEnum.MANAGE_STAFF_ROLES)),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[GovernanceSettingsDTO]:
+    return ApiResponse(
+        message="Settings updated successfully",
+        data=await GovernanceSettingsService(db).update(payload, current_user),
+    )
+
+
+@router.get(
     "/audit",
     response_model=PaginatedResponse[AuditLogReadDTO],
     summary="Governance audit trail - every role change, review decision, publish, archive and "
@@ -79,7 +116,12 @@ async def list_audit_log(
         pagination, course_id, revision_id, actor_id, entity_type, entity_id, action, date_from, date_to
     )
     users = UserDirectory(db)
-    await users.load(r.actor_id for r in rows)
+    subjects = {
+        r.id: uuid.UUID(r.metadata_json["user_id"])
+        for r in rows
+        if r.entity_type == AuditEntityTypeEnum.STAFF_ROLE.value and (r.metadata_json or {}).get("user_id")
+    }
+    await users.load([*(r.actor_id for r in rows), *subjects.values()])
     course_ids = {r.course_id for r in rows if r.course_id is not None}
     titles: dict[uuid.UUID, str] = {}
     if course_ids:
@@ -89,6 +131,7 @@ async def list_audit_log(
     for row in rows:
         dto = AuditLogReadDTO.model_validate(row)
         dto.actor = users.get(row.actor_id)
+        dto.subject = users.get(subjects.get(row.id))
         dto.course_title = titles.get(row.course_id) if row.course_id else None
         items.append(dto)
     return PaginatedResponse.create(items=items, total_items=total, params=pagination)

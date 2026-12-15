@@ -16,6 +16,7 @@ class AuditEntityTypeEnum(str, enum.Enum):
     COURSE_VERSION = "COURSE_VERSION"
     STAFF_ROLE = "STAFF_ROLE"
     ESSAY_MARK = "ESSAY_MARK"
+    GOVERNANCE_SETTINGS = "GOVERNANCE_SETTINGS"
 
 
 class AuditService:

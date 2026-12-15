@@ -23,7 +23,7 @@ Available to anyone holding a content, review, marking or publishing permission.
 
 | `view` | Shows |
 |---|---|
-| `awaiting_me` (default) | Revision stages and marks you can decide now: you hold the permission, it's assigned to you or unassigned, and separation of duties allows it |
+| `awaiting_me` (default) | Revision stages and marks you can decide now: you hold the permission, it's assigned to you or unassigned, and separation of duties allows it (or an admin has turned on `allow_single_approver`) |
 | `returned_to_me` | Revisions returned to you as a contributor; marks returned to you as the marker |
 | `overdue` | Past-due stages you can decide, plus (for Course Leads / Head of Learning) everything overdue on courses they lead |
 | `ready_to_publish` | Fully approved revisions (needs PUBLISH_CONTENT); approved marks awaiting release (needs APPROVE_RESULTS) |

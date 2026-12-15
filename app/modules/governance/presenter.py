@@ -194,6 +194,7 @@ async def detail_dto(
         previous_reviewer=previous_reviewer,
         open_conditions=open_conditions,
         available_actions=actions,
+        single_approver_allowed=await service.permissions.single_approver_allowed(),
         blocked_reason=blocked,
     )
 
@@ -231,7 +232,7 @@ async def available_actions(
                 blocked = exc.message
             if perms & ASSIGNING_PERMISSIONS:
                 actions.append("ASSIGN_REVIEWER")
-            if PermissionEnum.FORCE_APPROVE in perms and not is_contributor:
+            if PermissionEnum.FORCE_APPROVE in perms and (not is_contributor or context.allow_single_approver):
                 actions += ["FORCE_APPROVE", "OVERRIDE_RISK"]
         if revision.status == ContentStatusEnum.READY_TO_PUBLISH and PermissionEnum.PUBLISH_CONTENT in perms:
             actions.append("PUBLISH")

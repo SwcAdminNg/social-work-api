@@ -109,6 +109,8 @@ class MarkingService:
         )
 
     async def _pool(self, permission: PermissionEnum, course: Course, exclude: set) -> list[uuid.UUID]:
+        if await self.permissions.single_approver_allowed():
+            exclude = set()
         return [u for u in await self.permissions.user_ids_with_permission(permission, course) if u not in exclude]
 
     async def _commit(self) -> None:
@@ -264,7 +266,8 @@ class MarkingService:
         perms = await self._perms(actor, course)
         if PermissionEnum.MODERATE_ASSESSMENT not in perms:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Moderation requires MODERATE_ASSESSMENT")
-        if actor.id == mark.marker_id:
+        own = actor.id == mark.marker_id
+        if own and not await self.permissions.single_approver_allowed():
             raise HTTPException(status.HTTP_403_FORBIDDEN, "You marked this attempt, so you can't moderate it")
         if mark.status != S.AWAITING_MODERATION:
             raise HTTPException(status.HTTP_409_CONFLICT, f"This mark is {mark.status.value}, not awaiting moderation")
@@ -307,6 +310,7 @@ class MarkingService:
         self._audit(
             mark, actor, f"MODERATION_{payload.action.value}", from_status, perms, payload.note,
             marker_score=float(mark.score), moderated_score=payload.score,
+            **({"single_approver": "OWN_WORK"} if own else {}),
         )
         await self._commit()
         return mark
@@ -319,7 +323,8 @@ class MarkingService:
         perms = await self._perms(actor, course)
         if PermissionEnum.APPROVE_RESULTS not in perms:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Approving results requires APPROVE_RESULTS")
-        if actor.id in (mark.marker_id, mark.moderator_id):
+        own = actor.id in (mark.marker_id, mark.moderator_id)
+        if own and not await self.permissions.single_approver_allowed():
             raise HTTPException(status.HTTP_403_FORBIDDEN, "You marked or moderated this attempt, so you can't approve it")
         if mark.status != S.MODERATED:
             raise HTTPException(status.HTTP_409_CONFLICT, f"Only a moderated mark can be approved (this is {mark.status.value})")
@@ -335,7 +340,10 @@ class MarkingService:
         mark.final_feedback = payload.final_feedback if payload.final_feedback is not None else mark.moderated_feedback
         mark.approval_note = payload.note
         submission.result_status = mark.status
-        self._audit(mark, actor, "RESULT_APPROVED", from_status, perms, payload.note, final_score=float(mark.final_score))
+        self._audit(
+            mark, actor, "RESULT_APPROVED", from_status, perms, payload.note, final_score=float(mark.final_score),
+            **({"single_approver": "OWN_WORK"} if own else {}),
+        )
         if payload.publish:
             await self._publish(mark, course, item, submission, actor, perms)
         await self._commit()
@@ -469,6 +477,7 @@ class MarkingService:
         for m in marks:
             ids += [m.learner_id, m.marker_id, m.moderator_id, m.approved_by]
         await users.load(ids)
+        single_approver = await self.permissions.single_approver_allowed()
         return [
             EssayMarkReadDTO(
                 id=m.id, created_at=m.created_at, submission_id=m.submission_id, item_id=m.item_id,
@@ -482,7 +491,7 @@ class MarkingService:
                 approved_by=users.get(m.approved_by), approved_at=m.approved_at,
                 final_score=float(m.final_score) if m.final_score is not None else None,
                 final_feedback=m.final_feedback, approval_note=m.approval_note, published_at=m.published_at,
-                available_actions=mark_actions(m, actor, perms),
+                available_actions=mark_actions(m, actor, perms, single_approver),
             )
             for m in marks
         ]
@@ -536,6 +545,7 @@ class MarkingService:
         users = UserDirectory(self.session)
         await users.load([m.learner_id for m in marks] + [m.marker_id for m in marks] + [m.moderator_id for m in marks])
         perm_cache: dict[uuid.UUID, set] = {}
+        single_approver = await self.permissions.single_approver_allowed()
 
         rows = []
         for m in marks:
@@ -545,7 +555,7 @@ class MarkingService:
             if m.course_id not in perm_cache:
                 perm_cache[m.course_id] = await self._perms(actor, course)
             perms = perm_cache[m.course_id]
-            actions = mark_actions(m, actor, perms)
+            actions = mark_actions(m, actor, perms, single_approver)
             due_from = m.submitted_for_moderation_at if m.status == S.AWAITING_MODERATION else m.moderated_at
             due_at = due_from + sla if due_from and m.status in (S.AWAITING_MODERATION, S.MODERATED) else None
             overdue = bool(due_at and due_at < now)
@@ -587,18 +597,23 @@ class MarkingService:
         return rows
 
 
-def mark_actions(mark: EssayMark, actor: User, perms: set[PermissionEnum]) -> list[str]:
-    """Actions `actor` may take on `mark` - separation of duties included."""
+def mark_actions(
+    mark: EssayMark, actor: User, perms: set[PermissionEnum], single_approver: bool = False
+) -> list[str]:
+    """Actions `actor` may take on `mark` - separation of duties included, unless an
+    admin allows a single approver."""
     actions = []
     is_marker = mark.marker_id == actor.id
     if mark.status in (S.DRAFT_MARK, S.RETURNED_TO_MARKER) and is_marker:
         actions += ["EDIT", "SUBMIT_FOR_MODERATION"]
-    if mark.status == S.AWAITING_MODERATION and PermissionEnum.MODERATE_ASSESSMENT in perms and not is_marker:
+    if mark.status == S.AWAITING_MODERATION and PermissionEnum.MODERATE_ASSESSMENT in perms and (single_approver or not is_marker):
         actions.append("MODERATE")
     if mark.status == S.MODERATED:
         if is_marker and not mark.disputed:
             actions.append("DISPUTE")
-        if PermissionEnum.APPROVE_RESULTS in perms and actor.id not in (mark.marker_id, mark.moderator_id):
+        if PermissionEnum.APPROVE_RESULTS in perms and (
+            single_approver or actor.id not in (mark.marker_id, mark.moderator_id)
+        ):
             actions.append("APPROVE")
     if mark.status == S.APPROVED and PermissionEnum.APPROVE_RESULTS in perms:
         actions.append("PUBLISH")
