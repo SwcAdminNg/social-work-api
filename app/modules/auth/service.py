@@ -38,7 +38,14 @@ from app.modules.auth.dto import (
     TwoFactorStatusDTO,
     TwoFactorTotpSetupResponseDTO,
 )
-from app.modules.auth.entity import EmailOtpToken, PasswordResetToken, RefreshToken, TwoFactorPurposeEnum
+from app.modules.auth.entity import (
+    EmailOtpToken,
+    PasswordResetToken,
+    RefreshToken,
+    TermsAcceptance,
+    TermsAcceptanceContextEnum,
+    TwoFactorPurposeEnum,
+)
 from app.modules.auth.repository import (
     EmailOtpTokenRepository,
     PasswordResetTokenRepository,
@@ -98,6 +105,16 @@ class AuthService:
 
         try:
             await self.users.create(user)
+            # Saved with the account, so neither can exist without the other.
+            if payload.accepted_terms_version:
+                self.session.add(
+                    TermsAcceptance(
+                        user_id=user.id,
+                        terms_version=payload.accepted_terms_version,
+                        context=TermsAcceptanceContextEnum.SIGN_UP,
+                        accepted_at=datetime.now(timezone.utc),
+                    )
+                )
             await self.session.commit()
         except IntegrityError:
             await self.session.rollback()

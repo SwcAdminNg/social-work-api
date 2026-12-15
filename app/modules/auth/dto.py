@@ -22,6 +22,11 @@ class SignUpRequestDTO(CreateDTO):
     user_type: UserTypeEnum = UserTypeEnum.USER
     password: str = Field(min_length=8, max_length=128)
     confirm_password: str = Field(min_length=8, max_length=128)
+    accepted_terms_version: str | None = Field(
+        default=None,
+        pattern=r"^\d{4}-\d{2}-\d{2}$",
+        description="Version (last-updated date) of the Terms and Conditions the user ticked to accept",
+    )
 
     @model_validator(mode="after")
     def validate_username_and_passwords(self) -> "SignUpRequestDTO":

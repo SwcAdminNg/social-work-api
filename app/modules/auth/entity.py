@@ -14,6 +14,27 @@ class TwoFactorPurposeEnum(str, enum.Enum):
     SETUP = "SETUP"
 
 
+class TermsAcceptanceContextEnum(str, enum.Enum):
+    SIGN_UP = "SIGN_UP"
+
+
+class TermsAcceptance(BaseEntity):
+    """Proof that a user agreed to a version of the Terms and Conditions. One row per
+    acceptance: add a new row for a new version, never edit or delete an old one."""
+
+    __tablename__ = "terms_acceptances"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True
+    )
+    # The published document's last-updated date, e.g. "2026-12-15".
+    terms_version: Mapped[str] = mapped_column(String(20), nullable=False)
+    context: Mapped[TermsAcceptanceContextEnum] = mapped_column(
+        Enum(TermsAcceptanceContextEnum, name="terms_acceptance_context_enum", native_enum=True), nullable=False
+    )
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class RefreshToken(BaseEntity):
     __tablename__ = "refresh_tokens"
 
