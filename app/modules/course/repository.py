@@ -80,12 +80,14 @@ class CourseRepository(BaseRepository[Course]):
     async def list_published(
         self, pagination: PaginationParams, filters: CourseFilterParams | None = None, catalog_categories: list[str] | None = None
     ) -> tuple[Sequence[Course], int]:
-        stmt = self._base_select().where(Course.is_published.is_(True))
+        stmt = self._base_select().where(Course.publicly_listed())
         stmt = self._apply_filters(stmt, filters, catalog_categories)
 
         count_stmt = select(func.count()).select_from(stmt.subquery())
         total = (await self.session.execute(count_stmt)).scalar_one()
 
+        # Courses people can take now come before the ones still being prepared.
+        stmt = stmt.order_by(Course.is_coming_soon, Course.created_at, Course.id)
         stmt = stmt.offset(pagination.offset).limit(pagination.limit)
         items = (await self.session.execute(stmt)).scalars().all()
         return items, total
@@ -133,6 +135,47 @@ class CourseRepository(BaseRepository[Course]):
         items = (await self.session.execute(stmt)).scalars().all()
         return items, total
 
+    def _enrolled_select(self, user_id: uuid.UUID):
+        """A learner's courses (deleted ones excluded) with their progress row, if any.
+        Both the list and the tab counts start here, so they always agree."""
+        from app.modules.course.access_entity import UserCourseAccess
+        from app.modules.learning.entity import UserCourseProgress
+
+        return (
+            self._base_select()
+            .join(UserCourseAccess, UserCourseAccess.course_id == Course.id)
+            .outerjoin(
+                UserCourseProgress,
+                (UserCourseProgress.course_id == Course.id) & (UserCourseProgress.user_id == user_id),
+            )
+            .where(UserCourseAccess.user_id == user_id)
+        )
+
+    @staticmethod
+    def _progress_condition(status: CourseProgressStatusEnum):
+        from app.modules.learning.entity import UserCourseProgress
+
+        # No progress row yet means not started.
+        completed = func.coalesce(UserCourseProgress.is_completed, False)
+        percent = func.coalesce(UserCourseProgress.progress_percent, 0)
+        if status == CourseProgressStatusEnum.COMPLETED:
+            return completed.is_(True)
+        if status == CourseProgressStatusEnum.IN_PROGRESS:
+            return completed.is_(False) & (percent > 0)
+        return completed.is_(False) & (percent <= 0)
+
+    async def enrolled_summary(self, user_id: uuid.UUID) -> tuple[dict[CourseProgressStatusEnum, int], float]:
+        """How many of a learner's courses are in each progress state, and their
+        average progress percentage."""
+        from app.modules.learning.entity import UserCourseProgress
+
+        columns = [func.count().filter(self._progress_condition(status)) for status in CourseProgressStatusEnum]
+        stmt = self._enrolled_select(user_id).with_only_columns(
+            *columns, func.avg(func.coalesce(UserCourseProgress.progress_percent, 0))
+        )
+        *counts, average = (await self.session.execute(stmt)).one()
+        return dict(zip(CourseProgressStatusEnum, counts)), float(average or 0)
+
     async def list_enrolled(
         self,
         user_id: uuid.UUID,
@@ -143,11 +186,7 @@ class CourseRepository(BaseRepository[Course]):
         from app.modules.course.access_entity import UserCourseAccess
         from app.modules.learning.entity import UserCourseProgress
 
-        stmt = (
-            self._base_select()
-            .join(UserCourseAccess, UserCourseAccess.course_id == Course.id)
-            .where(UserCourseAccess.user_id == user_id)
-        )
+        stmt = self._enrolled_select(user_id)
         if search:
             term = f"%{search}%"
             name_match_stmt = select(CourseInstructor.course_id).where(CourseInstructor.name.ilike(term))
@@ -156,27 +195,15 @@ class CourseRepository(BaseRepository[Course]):
             )
 
         if status is not None:
-            stmt = stmt.outerjoin(
-                UserCourseProgress,
-                (UserCourseProgress.course_id == Course.id) & (UserCourseProgress.user_id == user_id),
-            )
-            if status == CourseProgressStatusEnum.COMPLETED:
-                stmt = stmt.where(UserCourseProgress.is_completed.is_(True))
-            elif status == CourseProgressStatusEnum.IN_PROGRESS:
-                stmt = stmt.where(
-                    UserCourseProgress.is_completed.is_(False), UserCourseProgress.progress_percent > 0
-                )
-            else:  # NOT_STARTED - no progress row yet, or a row stuck at 0%
-                stmt = stmt.where(
-                    or_(
-                        UserCourseProgress.id.is_(None),
-                        (UserCourseProgress.is_completed.is_(False)) & (UserCourseProgress.progress_percent == 0),
-                    )
-                )
+            stmt = stmt.where(self._progress_condition(status))
 
         count_stmt = select(func.count()).select_from(stmt.subquery())
         total = (await self.session.execute(count_stmt)).scalar_one()
 
+        # A fixed order, or a course could repeat on one page and be missing from the next.
+        stmt = stmt.order_by(
+            UserCourseProgress.last_accessed_at.desc().nullslast(), UserCourseAccess.created_at.desc(), Course.id
+        )
         stmt = stmt.offset(pagination.offset).limit(pagination.limit)
         items = (await self.session.execute(stmt)).scalars().all()
         return items, total
@@ -184,7 +211,7 @@ class CourseRepository(BaseRepository[Course]):
     async def list_recent(self, pagination: PaginationParams) -> tuple[Sequence[Course], int]:
         stmt = (
             self._base_select()
-            .where(Course.is_published.is_(True))
+            .where(Course.publicly_listed())
             .order_by(Course.created_at.desc())
         )
 
@@ -195,17 +222,28 @@ class CourseRepository(BaseRepository[Course]):
         items = (await self.session.execute(stmt)).scalars().all()
         return items, total
 
+    def _bookmarked_select(self, user_id: uuid.UUID):
+        """Saved courses the learner can still open: listed publicly, or already theirs."""
+        from app.modules.course.access_entity import UserCourseAccess
+        from app.modules.course.bookmark_entity import CourseBookmark
+
+        owned = select(UserCourseAccess.course_id).where(UserCourseAccess.user_id == user_id)
+        return (
+            self._base_select()
+            .join(CourseBookmark, CourseBookmark.course_id == Course.id)
+            .where(CourseBookmark.user_id == user_id, or_(Course.publicly_listed(), Course.id.in_(owned)))
+        )
+
+    async def count_bookmarked(self, user_id: uuid.UUID) -> int:
+        stmt = select(func.count()).select_from(self._bookmarked_select(user_id).subquery())
+        return (await self.session.execute(stmt)).scalar_one()
+
     async def list_bookmarked(
         self, user_id: uuid.UUID, pagination: PaginationParams
     ) -> tuple[Sequence[Course], int]:
         from app.modules.course.bookmark_entity import CourseBookmark
 
-        stmt = (
-            self._base_select()
-            .join(CourseBookmark, CourseBookmark.course_id == Course.id)
-            .where(CourseBookmark.user_id == user_id)
-            .order_by(CourseBookmark.created_at.desc())
-        )
+        stmt = self._bookmarked_select(user_id).order_by(CourseBookmark.created_at.desc(), Course.id)
         count_stmt = select(func.count()).select_from(stmt.subquery())
         total = (await self.session.execute(count_stmt)).scalar_one()
 
@@ -228,7 +266,7 @@ class CourseRepository(BaseRepository[Course]):
             )
 
     async def list_featured(self, pagination: PaginationParams) -> tuple[Sequence[Course], int]:
-        stmt = self._base_select().where(Course.is_featured.is_(True), Course.is_published.is_(True)).order_by(Course.featured_order.asc())
+        stmt = self._base_select().where(Course.is_featured.is_(True), Course.publicly_listed()).order_by(Course.featured_order.asc())
         
         count_stmt = select(func.count()).select_from(stmt.subquery())
         total = (await self.session.execute(count_stmt)).scalar_one()

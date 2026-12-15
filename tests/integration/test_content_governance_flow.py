@@ -178,8 +178,12 @@ async def test_new_course_goes_through_full_high_risk_review(client, state):
     ready = ok(await client.get("/governance/approval-centre?view=ready_to_publish", headers=state["admin_h"]))
     assert [r["id"] for r in ready] == [rid]
     fail(await client.post(f"/governance/revisions/{rid}/publish", headers=state["lead_h"]), 403)
+    # A course announced as Coming Soon loses the label when it is released.
+    ok(await client.patch(f"/courses/{cid}/coming-soon?is_coming_soon=true", headers=h))
     detail = ok(await client.post(f"/governance/revisions/{rid}/publish", headers=state["admin_h"]))
     assert detail["status"] == "PUBLISHED"
+    live = ok(await client.get(f"/courses/manage/{cid}", headers=h))
+    assert live["is_published"] is True and live["is_coming_soon"] is False
 
     versions = ok(await client.get(f"/courses/{cid}/versions", headers=h))
     assert [v["label"] for v in versions] == ["1.0"] and versions[0]["has_snapshot"]

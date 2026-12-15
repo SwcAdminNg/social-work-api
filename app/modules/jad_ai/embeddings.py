@@ -13,6 +13,7 @@ import hashlib
 import logging
 import math
 import re
+import time
 from array import array
 
 import httpx
@@ -130,8 +131,14 @@ def same_intent(a: str, b: str) -> bool:
     return {t for t in ta if t.isdigit()} == {t for t in tb if t.isdigit()}
 
 
+# Set when OpenAI rejects our key, so a bad key doesn't slow down every question.
+_rejected_until = 0.0
+_REJECTED_PAUSE_SECONDS = 3600
+
+
 async def embed(text: str) -> tuple[str, list[float]]:
-    if settings.openai_api_key and settings.jad_ai_embedding_model:
+    global _rejected_until
+    if settings.openai_api_key and settings.jad_ai_embedding_model and time.monotonic() >= _rejected_until:
         try:
             async with httpx.AsyncClient(timeout=4.0) as client:
                 response = await client.post(
@@ -139,6 +146,13 @@ async def embed(text: str) -> tuple[str, list[float]]:
                     headers={"Authorization": f"Bearer {settings.openai_api_key}"},
                     json={"model": settings.jad_ai_embedding_model, "input": text[:2000], "dimensions": DIMS},
                 )
+                if response.status_code in (401, 403):
+                    _rejected_until = time.monotonic() + _REJECTED_PAUSE_SECONDS
+                    logger.error(
+                        "OpenAI rejected OPENAI_API_KEY (%s). Replace or remove it; "
+                        "JAD AI uses its built-in matching meanwhile.", response.status_code,
+                    )
+                    return LOCAL_KIND, local_vector(text)
                 response.raise_for_status()
             vector = response.json()["data"][0]["embedding"]
             return f"openai:{settings.jad_ai_embedding_model}:{DIMS}", _unit([float(v) for v in vector])

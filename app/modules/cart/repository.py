@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.base_repository import BaseRepository
 from app.modules.cart.entity import CartItem
+from app.modules.course.entity import Course
 
 
 class CartRepository(BaseRepository[CartItem]):
@@ -13,7 +14,13 @@ class CartRepository(BaseRepository[CartItem]):
         super().__init__(session, CartItem)
 
     async def list_for_user(self, user_id: uuid.UUID) -> Sequence[CartItem]:
-        stmt = self._base_select().where(CartItem.user_id == user_id).order_by(CartItem.created_at.asc())
+        # A course deleted after it was added must not be counted or block checkout.
+        stmt = (
+            self._base_select()
+            .join(Course, Course.id == CartItem.course_id)
+            .where(CartItem.user_id == user_id, Course.deleted_at.is_(None))
+            .order_by(CartItem.created_at.asc())
+        )
         return (await self.session.execute(stmt)).scalars().all()
 
     async def get_item(self, user_id: uuid.UUID, course_id: uuid.UUID) -> CartItem | None:

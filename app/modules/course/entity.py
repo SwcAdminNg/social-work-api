@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text, or_
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -72,6 +72,10 @@ class Course(BaseEntity):
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True
     )
     is_published: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Announces a course that isn't finished: it is listed publicly with a
+    # "Coming Soon" label (even while unpublished) but nobody can enrol in it, buy
+    # it or see its lessons. Learners who already have the course keep it.
+    is_coming_soon: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default="false")
     is_exclusive: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default="false")
     is_featured: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default="false")
     featured_order: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -116,6 +120,15 @@ class Course(BaseEntity):
     )
     current_version_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     current_version_label: Mapped[str | None] = mapped_column(String(20), nullable=True)
+
+    @property
+    def is_open_for_enrolment(self) -> bool:
+        return bool(self.is_published and not self.is_coming_soon)
+
+    @classmethod
+    def publicly_listed(cls):
+        """SQL condition for courses shown in the public catalogue."""
+        return or_(cls.is_published.is_(True), cls.is_coming_soon.is_(True))
 
 
 class CourseCatalog(BaseEntity):

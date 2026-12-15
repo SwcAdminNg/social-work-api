@@ -80,6 +80,14 @@ class PaymentService:
         plan.is_active = False # Soft delete
         await self.session.commit()
 
+    @staticmethod
+    def _ensure_open_for_enrolment(course) -> None:
+        """Never take money for a course the buyer couldn't open."""
+        if course.is_coming_soon:
+            raise HTTPException(status.HTTP_409_CONFLICT, "This course is coming soon and isn't open for enrolment yet")
+        if not course.is_published:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Course not found")
+
     async def initialize_payment(self, payload: InitializePaymentRequest, user: User) -> dict:
         amount = 0.0
         subtotal_amount: float | None = None
@@ -93,6 +101,7 @@ class PaymentService:
             course = await self.course_repo.get_by_id(payload.related_id)
             if not course:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Course not found")
+            self._ensure_open_for_enrolment(course)
             if course.price is None:
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, "Course is free, no payment required")
             amount = float(course.price)
@@ -174,7 +183,7 @@ class PaymentService:
 
         ordered_courses = [courses_by_id[cid] for cid in course_ids]
         for course in ordered_courses:
-            if not course.is_published or course.price is None:
+            if not course.is_open_for_enrolment or course.price is None:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
                     f"'{course.title}' is no longer available for purchase - please remove it from your cart",
@@ -252,6 +261,7 @@ class PaymentService:
             course = await self.course_repo.get_by_id(payload.related_id)
             if not course or course.price is None:
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid course or course is free")
+            self._ensure_open_for_enrolment(course)
             amount = float(course.price)
             subtotal_amount = amount
         elif payload.transaction_type == TransactionTypeEnum.SUBSCRIPTION:

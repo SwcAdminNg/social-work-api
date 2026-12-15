@@ -105,6 +105,8 @@ class ResourceManageFilterParams(ResourceFilterParams):
 class ResourceThumbnailUploadRequest(CreateDTO):
     file_name: str
     content_type: str
+    # False: only return the upload link; the client saves thumbnail_url after uploading.
+    activate: bool = True
 
 
 class ResourceThumbnailUploadResponse(CreateDTO):

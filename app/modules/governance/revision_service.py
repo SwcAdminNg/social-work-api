@@ -912,6 +912,8 @@ class RevisionService:
         course.current_version_id = new_version.id
         course.current_version_label = new_version.label
         course.governance_status = CourseLifecycleEnum.PUBLISHED
+        if not course.is_published:
+            course.is_coming_soon = False  # it's released; updates to a live course keep the label
         course.is_published = True
         if merge.item_set_changed:
             course.content_updated_at = now
@@ -1010,6 +1012,7 @@ class RevisionService:
 
         course.governance_status = CourseLifecycleEnum.ARCHIVED
         course.is_published = False
+        course.is_coming_soon = False
         self.audit.record(
             actor_id=actor.id, action="COURSE_ARCHIVED", entity_type=AuditEntityTypeEnum.COURSE,
             entity_id=course.id, course_id=course.id, version_label=course.current_version_label,

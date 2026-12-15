@@ -20,8 +20,10 @@ class CartService:
 
     async def add_item(self, user: User, course_id: uuid.UUID) -> CartReadDTO:
         course = await self.course_repo.get_by_id(course_id)
-        if not course or not course.is_published:
+        if not course or not (course.is_published or course.is_coming_soon):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Course not found")
+        if course.is_coming_soon:
+            raise HTTPException(status.HTTP_409_CONFLICT, "This course is coming soon and isn't open for enrolment yet")
         if course.price is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "This course is free - no need to add it to a cart")
 

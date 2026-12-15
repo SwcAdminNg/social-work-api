@@ -125,19 +125,15 @@ class ResourceService:
         resource = await self.get_for_manage(id, current_user)
         r2_client = get_r2_client()
 
-        if resource.thumbnail_url:
-            from app.core.config import settings
-
-            old_key = resource.thumbnail_url.replace(f"{settings.r2_public_url.rstrip('/')}/", "")
-            r2_client.delete_object(old_key)
-
+        # The previous image is never deleted - see CourseService.generate_thumbnail_upload_url.
         thumbnail_key = r2_client.build_resource_thumbnail_key(resource.id, payload.file_name)
         upload_url = r2_client.generate_upload_url(thumbnail_key, payload.content_type)
 
         public_url = r2_client.get_public_url(thumbnail_key)
-        resource.thumbnail_url = public_url
-        await self.repository.update(resource)
-        await self.session.commit()
+        if payload.activate:
+            resource.thumbnail_url = public_url
+            await self.repository.update(resource)
+            await self.session.commit()
 
         return ResourceThumbnailUploadResponse(upload_url=upload_url, thumbnail_url=public_url)
 

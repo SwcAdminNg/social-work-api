@@ -19,6 +19,7 @@ from app.modules.course.dto import (
     CourseInstructorReadDTO,
     CourseManageFilterParams,
     CourseProgressStatusEnum,
+    CourseReadDTO,
     CourseThumbnailUploadRequest,
     CourseThumbnailUploadResponse,
     CourseUpdateDTO,
@@ -47,6 +48,13 @@ _NON_COLUMN_FIELDS = {
 }
 
 
+def _course_from_cache(data: dict) -> Course:
+    """Cached courses are JSON, so ids and dates come back as text. Parsing them
+    through the DTO restores real types (an id that is a string never matches a
+    learner's enrolments) and fills in fields added since the entry was cached."""
+    return Course(**CourseReadDTO.model_validate(data).model_dump(exclude=_NON_COLUMN_FIELDS))
+
+
 class CourseService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -64,10 +72,10 @@ class CourseService:
         )
 
     async def ensure_course_viewable(self, course: Course, user: User | None) -> None:
-        """Blocks viewing a SCHEDULED course entirely outside its access window.
-        Admins and the course's instructors (owner or credited co-instructor) always
+        """Blocks viewing a SCHEDULED course entirely outside its access window (a
+        Coming Soon course only shows its announcement, so it stays viewable). Admins and the course's instructors (owner or credited co-instructor) always
         bypass the block so they can preview/manage the course at any time."""
-        if course.access_mode != CourseAccessModeEnum.SCHEDULED:
+        if course.access_mode != CourseAccessModeEnum.SCHEDULED or course.is_coming_soon:
             return
 
         if user is not None:
@@ -243,7 +251,7 @@ class CourseService:
         
         cached_data = await get_cache(cache_key)
         if cached_data:
-            items = [Course(**item) for item in cached_data['items']]
+            items = [_course_from_cache(item) for item in cached_data['items']]
             return items, cached_data['total']
 
         catalog_categories = None
@@ -279,7 +287,7 @@ class CourseService:
         cache_key = f"courses:recent:page_{pagination.page}:size_{pagination.page_size}"
         cached_data = await get_cache(cache_key)
         if cached_data:
-            items = [Course(**item) for item in cached_data['items']]
+            items = [_course_from_cache(item) for item in cached_data['items']]
             return items, cached_data['total']
 
         items, total = await self.repository.list_recent(pagination)
@@ -312,11 +320,10 @@ class CourseService:
         cache_key = f"course:slug:{slug}"
         cached_course = await get_cache(cache_key)
         if cached_course:
-            # Reconstruct course object
-            return Course(**cached_course)
+            return _course_from_cache(cached_course)
 
         course = await self.repository.get_by_slug(slug)
-        if course is None or not course.is_published:
+        if course is None or not (course.is_published or course.is_coming_soon):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Course not found")
             
         # Serialize for cache using its schema model
@@ -370,6 +377,44 @@ class CourseService:
 
         return course
 
+    async def _ensure_owner_or_publisher(self, course: Course, user: User, message: str) -> None:
+        """Editing rights alone (e.g. a Content Developer) don't allow changing what
+        the public sees: only the owning instructor or a holder of PUBLISH_CONTENT (admins)."""
+        if course.instructor_id == user.id:
+            return
+        from app.modules.governance.permission_service import PermissionService
+        from app.modules.governance.permissions import PermissionEnum
+
+        await PermissionService(self.session).ensure(user, PermissionEnum.PUBLISH_CONTENT, course, message)
+
+    async def set_coming_soon(self, id: uuid.UUID, is_coming_soon: bool, current_user: User) -> Course:
+        """Show an unfinished course publicly as "Coming Soon", or stop doing so.
+        Needs no curriculum items and no review: no lessons are shown."""
+        from app.modules.governance.audit_service import AuditEntityTypeEnum, AuditService
+        from app.modules.governance.enums import CourseLifecycleEnum
+        from app.modules.governance.revision_service import invalidate_course_cache
+
+        course = await self.get_for_manage(id, current_user)
+        await self._ensure_owner_or_publisher(
+            course, current_user, "Only the course owner or a publisher can mark this course as Coming Soon"
+        )
+        if is_coming_soon and course.governance_status == CourseLifecycleEnum.ARCHIVED:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Reinstate this course before marking it as Coming Soon")
+        if course.is_coming_soon != is_coming_soon:
+            course.is_coming_soon = is_coming_soon
+            AuditService(self.session).record(
+                actor_id=current_user.id,
+                action="COMING_SOON_ON" if is_coming_soon else "COMING_SOON_OFF",
+                entity_type=AuditEntityTypeEnum.COURSE,
+                entity_id=course.id,
+                course_id=course.id,
+                version_label=course.current_version_label,
+            )
+            await self.repository.update(course)
+            await self.session.commit()
+        await invalidate_course_cache(course)
+        return course
+
     async def set_published(self, id: uuid.UUID, is_published: bool, current_user: User) -> Course:
         from app.core.config import settings
 
@@ -377,16 +422,9 @@ class CourseService:
             return await self._set_published_governed(id, is_published, current_user)
 
         course = await self.get_for_manage(id, current_user)
-        # Editing rights alone (e.g. a Content Developer) don't allow publishing:
-        # only the owning instructor or a holder of PUBLISH_CONTENT (admins).
-        if course.instructor_id != current_user.id:
-            from app.modules.governance.permission_service import PermissionService
-            from app.modules.governance.permissions import PermissionEnum
-
-            await PermissionService(self.session).ensure(
-                current_user, PermissionEnum.PUBLISH_CONTENT, course,
-                "Only the course owner or a publisher can publish this course",
-            )
+        await self._ensure_owner_or_publisher(
+            course, current_user, "Only the course owner or a publisher can publish this course"
+        )
         if is_published:
             item_count_stmt = (
                 select(func.count())
@@ -400,6 +438,10 @@ class CourseService:
                     status.HTTP_400_BAD_REQUEST,
                     "Course must have at least one curriculum item before publishing",
                 )
+        # The label ends when the course is released, and an unpublished course is
+        # taken off the site completely. Re-publishing a live course keeps it.
+        if course.is_published != is_published:
+            course.is_coming_soon = False
         course.is_published = is_published
         # Governance off: the old toggle, but history still accrues - each
         # publish with changed content becomes a new course version.
@@ -466,19 +508,19 @@ class CourseService:
         course = await self.get_for_manage(course_id, current_user)
         r2_client = get_r2_client()
 
-        if course.thumbnail_url:
-            from app.core.config import settings
-            old_key = course.thumbnail_url.replace(f"{settings.r2_public_url.rstrip('/')}/", "")
-            r2_client.delete_object(old_key)
-
+        # The previous image is never deleted: the new one isn't uploaded yet, and
+        # cached pages keep pointing at the old address for a while.
         thumbnail_key = r2_client.build_thumbnail_key(course.id, payload.file_name)
         upload_url = r2_client.generate_upload_url(thumbnail_key, payload.content_type)
         
         public_url = r2_client.get_public_url(thumbnail_key)
-        course.thumbnail_url = public_url
-        await self.repository.update(course)
-        await self.session.commit()
-        
+        if payload.activate:
+            course.thumbnail_url = public_url
+            await self.repository.update(course)
+            await self.session.commit()
+            await delete_cache(f"course:slug:{course.slug}")
+            await delete_cache("courses:*")
+
         return CourseThumbnailUploadResponse(upload_url=upload_url, thumbnail_url=public_url)
 
     async def check_course_access(self, course_id: uuid.UUID, user: User) -> bool:
@@ -495,7 +537,7 @@ class CourseService:
             return True
             
         course = await self.repository.get_by_id(course_id)
-        if not course or course.is_exclusive:
+        if not course or course.is_exclusive or course.is_coming_soon:
             return False
 
         # 2. Subscription access check
@@ -538,7 +580,9 @@ class CourseService:
         accessible.update(enrolled)
 
         if has_sub:
-            stmt = select(Course.id).where(Course.id.in_(course_ids), Course.is_exclusive.is_(False))
+            stmt = select(Course.id).where(
+                Course.id.in_(course_ids), Course.is_exclusive.is_(False), Course.is_coming_soon.is_(False)
+            )
             accessible.update((await self.session.execute(stmt)).scalars().all())
         
         return enrolled, accessible
@@ -595,7 +639,7 @@ class CourseService:
         cache_key = f"courses:featured:page_{pagination.page}:size_{pagination.page_size}"
         cached_data = await get_cache(cache_key)
         if cached_data:
-            items = [Course(**item) for item in cached_data['items']]
+            items = [_course_from_cache(item) for item in cached_data['items']]
             return items, cached_data['total']
 
         items, total = await self.repository.list_featured(pagination)
@@ -693,7 +737,7 @@ class CourseCatalogService:
         
         stmt = (
             select(Course.category, func.count(Course.id))
-            .where(Course.is_published.is_(True), Course.deleted_at.is_(None))
+            .where(Course.publicly_listed(), Course.deleted_at.is_(None))
             .group_by(Course.category)
         )
         counts = (await self.session.execute(stmt)).all()

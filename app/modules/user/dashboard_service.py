@@ -9,10 +9,10 @@ from app.common.pagination import PaginationParams
 from app.modules.cart.repository import CartRepository
 from app.modules.certificate.service import CertificateService
 from app.modules.community.service import CommunityService
-from app.modules.course.access_entity import UserCourseAccess
-from app.modules.course.bookmark_entity import CourseBookmark
+from app.modules.course.dto import CourseProgressStatusEnum
+from app.modules.course.repository import CourseRepository
 from app.modules.course.review_entity import CourseReview
-from app.modules.learning.entity import QuizAttempt, UserCourseProgress
+from app.modules.learning.entity import QuizAttempt
 from app.modules.learning.repository import LearningRepository
 from app.modules.learning.service import LearningService
 from app.modules.notification.repository import NotificationRepository
@@ -36,11 +36,9 @@ class DashboardService:
         self.db = db
 
     async def get_user_stats(self, user_id: uuid.UUID) -> UserStatsDTO:
-        # 1. Total Courses Enrolled
-        enrolled_stmt = select(func.count()).select_from(UserCourseAccess).where(
-            UserCourseAccess.user_id == user_id
-        )
-        total_courses_enrolled = (await self.db.execute(enrolled_stmt)).scalar_one()
+        # 1. Courses by progress. Deleted courses are left out, as in the My Courses list.
+        course_repo = CourseRepository(self.db)
+        by_status, completion_rate = await course_repo.enrolled_summary(user_id)
 
         # 2. Quizzes Attempted
         quizzes_stmt = select(func.count()).select_from(QuizAttempt).where(
@@ -48,52 +46,24 @@ class DashboardService:
         )
         quizzes_attempted = (await self.db.execute(quizzes_stmt)).scalar_one()
 
-        # 3. Completion rate (average progress_percent)
-        completion_rate_stmt = select(func.avg(UserCourseProgress.progress_percent)).where(
-            UserCourseProgress.user_id == user_id
-        )
-        completion_rate_val = (await self.db.execute(completion_rate_stmt)).scalar_one()
-        completion_rate = float(completion_rate_val) if completion_rate_val is not None else 0.0
-
-        # 4. Total Reviews
+        # 3. Total Reviews
         reviews_stmt = select(func.count()).select_from(CourseReview).where(
             CourseReview.user_id == user_id,
             CourseReview.is_hidden == False
         )
         total_reviews = (await self.db.execute(reviews_stmt)).scalar_one()
 
-        # 5. In-process Courses
-        in_process_stmt = select(func.count()).select_from(UserCourseProgress).where(
-            UserCourseProgress.user_id == user_id,
-            UserCourseProgress.progress_percent > 0,
-            UserCourseProgress.is_completed == False
-        )
-        in_process_courses = (await self.db.execute(in_process_stmt)).scalar_one()
-
-        # 6. Completed Courses
-        completed_stmt = select(func.count()).select_from(UserCourseProgress).where(
-            UserCourseProgress.user_id == user_id,
-            UserCourseProgress.is_completed == True
-        )
-        completed_courses = (await self.db.execute(completed_stmt)).scalar_one()
-
-        # 7. Not-started Courses: enrolled but with no progress made yet
-        not_started_courses = max(0, total_courses_enrolled - in_process_courses - completed_courses)
-
-        # 8. Bookmarked Courses
-        bookmarked_stmt = select(func.count()).select_from(CourseBookmark).where(
-            CourseBookmark.user_id == user_id
-        )
-        bookmarked_courses = (await self.db.execute(bookmarked_stmt)).scalar_one()
+        # 4. Saved courses
+        bookmarked_courses = await course_repo.count_bookmarked(user_id)
 
         return UserStatsDTO(
-            total_courses_enrolled=total_courses_enrolled,
+            total_courses_enrolled=sum(by_status.values()),
             quizzes_attempted=quizzes_attempted,
             completion_rate=completion_rate,
             total_reviews=total_reviews,
-            in_process_courses=in_process_courses,
-            completed_courses=completed_courses,
-            not_started_courses=not_started_courses,
+            in_process_courses=by_status[CourseProgressStatusEnum.IN_PROGRESS],
+            completed_courses=by_status[CourseProgressStatusEnum.COMPLETED],
+            not_started_courses=by_status[CourseProgressStatusEnum.NOT_STARTED],
             bookmarked_courses=bookmarked_courses,
         )
 

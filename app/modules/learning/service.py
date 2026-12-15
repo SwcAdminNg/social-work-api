@@ -279,7 +279,7 @@ class LearningService:
         course = await self.course_repo.get_by_id(course_id)
         # An unpublished (draft/archived) course can't be enrolled in by id -
         # matching the cart/checkout paths, which already require is_published.
-        if not course or not course.is_published:
+        if not course or not (course.is_published or course.is_coming_soon):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Course not found")
 
         access = await self.repo.get_user_course_access(user_id, course_id)
@@ -289,6 +289,9 @@ class LearningService:
             if not progress:
                 await self.repo.create_user_course_progress(user_id, course_id)
             return {"message": "Already enrolled"}
+
+        if course.is_coming_soon:
+            raise HTTPException(status.HTTP_409_CONFLICT, "This course is coming soon and isn't open for enrolment yet")
 
         # Check access logic
         granted_via = None

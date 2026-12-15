@@ -454,7 +454,7 @@ async def get_manage_course(
 @router.get(
     "/{slug}",
     response_model=ApiResponse[PublicCourseDetailDTO],
-    summary="Get a published course by slug (public)",
+    summary="Get a published or Coming Soon course by slug (public)",
 )
 async def get_course_by_slug(
     slug: str, 
@@ -480,7 +480,12 @@ async def get_course_by_slug(
         data.is_bookmarked = course.id in bookmark_ids
         await service.attach_progress_status([data], current_user)
 
-    sections = await CourseContentService(db).build_tree(course.id, manage=False, enrolled=is_enrolled)
+    # The lessons of an unfinished course aren't ready to show.
+    sections = (
+        []
+        if course.is_coming_soon and not is_enrolled
+        else await CourseContentService(db).build_tree(course.id, manage=False, enrolled=is_enrolled)
+    )
     
     response_data = PublicCourseDetailDTO(
         **data.model_dump(), 
@@ -525,6 +530,26 @@ async def set_course_published(
     await service.attach_instructors([data])
     await service.attach_estimated_time([data])
     message = "Course published successfully" if is_published else "Course unpublished successfully"
+    return ApiResponse(message=message, data=data)
+
+
+@router.patch(
+    "/{id}/coming-soon",
+    response_model=ApiResponse[CourseReadDTO],
+    summary="Show a course publicly as Coming Soon, or stop (admin or owning instructor)",
+)
+async def set_course_coming_soon(
+    id: uuid.UUID,
+    is_coming_soon: bool,
+    current_user: User = Depends(get_current_content_staff),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[CourseReadDTO]:
+    service = CourseService(db)
+    course = await service.set_coming_soon(id, is_coming_soon, current_user)
+    data = CourseReadDTO.model_validate(course)
+    await service.attach_instructors([data])
+    await service.attach_estimated_time([data])
+    message = "Course is now shown as Coming Soon" if is_coming_soon else "Coming Soon label removed"
     return ApiResponse(message=message, data=data)
 
 

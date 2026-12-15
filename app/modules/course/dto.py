@@ -136,6 +136,10 @@ class CourseReadDTO(AuditDTO):
     thumbnail_url: str | None
     instructor_id: uuid.UUID
     is_published: bool
+    is_coming_soon: bool = Field(
+        default=False,
+        description="Listed publicly as \"Coming Soon\": visible, but closed to enrolment and purchase.",
+    )
     is_exclusive: bool
     is_featured: bool
     featured_order: int | None
@@ -298,6 +302,11 @@ class CourseManageFilterParams(CourseFilterParams):
 class CourseThumbnailUploadRequest(CreateDTO):
     file_name: str
     content_type: str
+    activate: bool = Field(
+        default=True,
+        description="False: only return the upload link. Save the returned thumbnail_url on the course "
+        "once the upload has finished, so a failed upload never replaces a working image.",
+    )
 
 
 class CourseThumbnailUploadResponse(CreateDTO):

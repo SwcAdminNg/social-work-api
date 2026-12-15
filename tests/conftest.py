@@ -9,6 +9,10 @@ at import time).
 
 import os
 
+# .env may point at a shared Redis. Tests must not read or write its cache: rows from
+# the disposable database would show up on whatever else uses it.
+os.environ["REDIS_URL"] = "redis://127.0.0.1:1/0"
+
 TEST_DB = os.environ.get("TEST_POSTGRES_DB")
 if TEST_DB:
     if not TEST_DB.endswith("_test"):
