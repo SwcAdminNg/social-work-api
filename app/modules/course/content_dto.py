@@ -429,7 +429,7 @@ class QuizAIGenerateRequestDTO(CreateDTO):
     question_count: int = Field(default=10, ge=1, le=50)
     options_per_question: int = Field(default=4, ge=2, le=6)
     persist: bool = True
-    provider: AssessmentAIProviderEnum = AssessmentAIProviderEnum.GEMINI
+    provider: AssessmentAIProviderEnum = AssessmentAIProviderEnum.DEEPSEEK
     model: str | None = Field(default=None, min_length=1, max_length=100)
 
 

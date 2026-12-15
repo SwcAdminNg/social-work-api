@@ -35,7 +35,7 @@ Companion docs:
   - a standalone **`QUIZ`** item;
   - a **section of a `QUIZ_GROUP`** item (the question goes into that section's pool).
 - **What it can't do:** `ESSAY` assessments (there are no questions to generate), and it doesn't create the quiz item itself. Create the item first (the course doc §6.2).
-- **Providers:** `GEMINI` (default), `OPENAI`, `DEEPSEEK`.
+- **Providers:** `DEEPSEEK` (default), `GEMINI`, `OPENAI`.
 
 ---
 
@@ -109,7 +109,7 @@ POST /courses/items/{item_id}/quiz/ai-generate
 | `question_count` | int, 1–50 | `10` | A target; fewer may come back |
 | `options_per_question` | int, 2–6 | `4` | Exact number of options on every question |
 | `persist` | bool | `true` | `true` saves the questions into the quiz; `false` just returns them |
-| `provider` | `GEMINI` \| `OPENAI` \| `DEEPSEEK` | `GEMINI` | |
+| `provider` | `GEMINI` \| `OPENAI` \| `DEEPSEEK` | `DEEPSEEK` | |
 | `model` | string, 1–100 chars, optional | server default | Override the provider's model. Leave it out unless an admin tells you a specific one. |
 
 Server default models: Gemini `gemini-3.7-flash`, OpenAI `gpt-4o-mini`, DeepSeek `deepseek-flash`. The model actually used is echoed back in the response.
@@ -134,7 +134,7 @@ model=
 | `question_count` | int, 1–50 | `10` | |
 | `options_per_question` | int, 2–6 | `4` | |
 | `persist` | bool | `true` | Send the literal strings `true` / `false` |
-| `provider` | `GEMINI` \| `OPENAI` \| `DEEPSEEK` | `GEMINI` | |
+| `provider` | `GEMINI` \| `OPENAI` \| `DEEPSEEK` | `DEEPSEEK` | |
 | `model` | string, optional | server default | Omit the field rather than sending an empty string |
 
 How the document is handled:
@@ -307,7 +307,7 @@ On any `502`, **nothing is saved**, so retrying is safe. Validation of the whole
 - **Ordering:** each batch is numbered `order_index: 0…n-1`, regardless of how many questions the quiz already has. After adding, either set sensible `order_index` values yourself when saving (Flow A: use `existing_count + i`) or fix ordering with `PATCH /courses/quiz/questions/{id}` `{ "order_index": … }`. The manage tree returns questions with their `order_index`.
 - **Document size:** files up to 10 MB; only the first 40,000 characters of text are used. Tell instructors to split very long documents or to upload the relevant chapter.
 - **Question count:** the AI may return fewer than `question_count`, never more.
-- **Provider availability:** there is no endpoint that lists configured providers. If one returns `500 … is not configured`, fall back to another. Keep `GEMINI` as the default.
+- **Provider availability:** there is no endpoint that lists configured providers. If one returns `500 … is not configured`, fall back to another. Keep `DEEPSEEK` as the default.
 - **Cost:** each call is one paid provider request. Disable the button while running, and don't auto-retry silently.
 - **Content quality:** answers are AI-drafted. Surface a short notice: *"AI-generated. Check every question and the marked correct answers before submitting for review."*
 - **Privacy:** uploaded documents are read in memory, their text is sent to the chosen provider, and the file itself is not stored.

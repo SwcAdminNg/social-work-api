@@ -482,7 +482,7 @@ Request body:
 | `question_count` | int, 1-50 | `10` | The target number of generated questions. The AI provider may return fewer if the prompt is too narrow. |
 | `options_per_question` | int, 2-6 | `4` | Every generated question gets this many options. |
 | `persist` | bool | `true` | If `true`, generated questions are saved immediately. If `false`, the response is preview-only. |
-| `provider` | `"GEMINI" \| "OPENAI" \| "DEEPSEEK"` | `"GEMINI"` | Which AI provider to call. |
+| `provider` | `"GEMINI" \| "OPENAI" \| "DEEPSEEK"` | `"DEEPSEEK"` | Which AI provider to call. |
 | `model` | string \| null | provider default | Optional provider-specific model override. |
 
 Response:
@@ -533,7 +533,7 @@ Content type: `multipart/form-data`
 | `question_count` | int, 1-50 | `10` | The target number of generated questions. The AI provider may return fewer if the document is thin. |
 | `options_per_question` | int, 2-6 | `4` | Every generated question gets this many options. |
 | `persist` | bool | `true` | If `true`, generated questions are saved immediately. If `false`, the response is preview-only. |
-| `provider` | `"GEMINI" \| "OPENAI" \| "DEEPSEEK"` | `"GEMINI"` | Which AI provider to call. |
+| `provider` | `"GEMINI" \| "OPENAI" \| "DEEPSEEK"` | `"DEEPSEEK"` | Which AI provider to call. |
 | `model` | string \| null | provider default | Optional provider-specific model override. |
 
 Example:

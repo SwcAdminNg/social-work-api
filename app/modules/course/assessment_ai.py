@@ -1,5 +1,6 @@
 import io
 import json
+import logging
 import re
 from typing import Any
 
@@ -13,6 +14,10 @@ from app.core.config import settings
 from app.modules.course.content_dto import AssessmentAIProviderEnum, QuizOptionCreateDTO, QuizQuestionCreateDTO
 from app.modules.course.content_entity import MultiAnswerModeEnum
 
+logger = logging.getLogger(__name__)
+
+# 50 questions take DeepSeek about a minute; the instructor site waits up to 120 seconds.
+LONG_QUIZ_SECONDS = 110
 
 PDF_CONTENT_TYPE = "application/pdf"
 DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -209,7 +214,7 @@ async def _call_responses_api(
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
     try:
-        async with httpx.AsyncClient(timeout=settings.gemini_timeout_seconds) as client:
+        async with httpx.AsyncClient(timeout=max(settings.gemini_timeout_seconds, LONG_QUIZ_SECONDS)) as client:
             response = await client.post(url, headers=headers, json=payload)
             response.raise_for_status()
     except httpx.HTTPStatusError as exc:
@@ -497,47 +502,52 @@ def _validate_generation(response_text: str, question_count: int, options_per_qu
     except json.JSONDecodeError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "AI provider returned invalid JSON") from exc
 
-    try:
-        generated = RawQuizAIGenerationResult.model_validate(raw)
-    except ValidationError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "AI provider returned quiz data in an unexpected shape") from exc
-
-    if not generated.questions:
+    raw_questions = raw.get("questions") if isinstance(raw, dict) else None
+    if not isinstance(raw_questions, list):
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "AI provider returned quiz data in an unexpected shape")
+    if not raw_questions:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "AI provider did not generate any quiz questions")
 
-    normalized_questions: list[QuizQuestionCreateDTO] = []
-    for question_index, question in enumerate(generated.questions[:question_count]):
-        options = question.options[:options_per_question]
-        if len(options) < options_per_question:
-            raise HTTPException(
-                status.HTTP_502_BAD_GATEWAY,
-                f"AI provider generated a question with fewer than {options_per_question} options",
+    # One malformed question must not cost the instructor the whole quiz.
+    questions: list[QuizQuestionCreateDTO] = []
+    problem = ""
+    for raw_question in raw_questions[:question_count]:
+        try:
+            questions.append(_normalize_question(raw_question, len(questions), options_per_question))
+        except ValueError as exc:  # includes pydantic's ValidationError
+            problem = (
+                "AI provider returned quiz data in an unexpected shape" if isinstance(exc, ValidationError) else str(exc)
             )
+            logger.warning("Dropped an AI quiz question: %s", exc)
+    if not questions:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, problem)
+    return RawQuizAIGenerationResult(questions=questions)
 
-        correct_count = sum(1 for option in options if option.is_correct)
-        if correct_count == 0:
-            raise HTTPException(status.HTTP_502_BAD_GATEWAY, "AI provider generated a question with no correct answer")
 
-        allow_multiple_answers = correct_count > 1
-        normalized_options = [
-            QuizOptionCreateDTO(
-                text=option.text.strip(),
-                is_correct=option.is_correct,
-                order_index=option_index,
-            )
-            for option_index, option in enumerate(options)
-        ]
-        normalized_questions.append(
-            QuizQuestionCreateDTO(
-                text=question.text.strip(),
-                order_index=question_index,
-                allow_multiple_answers=allow_multiple_answers,
-                multi_answer_mode=MultiAnswerModeEnum.OR if allow_multiple_answers else None,
-                options=normalized_options,
-            )
-        )
+def _normalize_question(raw_question: Any, order_index: int, options_per_question: int) -> QuizQuestionCreateDTO:
+    if isinstance(raw_question, dict):
+        # Worked out from the correct answers below, so a stray value here doesn't matter.
+        raw_question = {k: v for k, v in raw_question.items() if k not in ("multi_answer_mode", "order_index")}
+    question = QuizQuestionCreateDTO.model_validate(raw_question)
 
-    return RawQuizAIGenerationResult(questions=normalized_questions)
+    options = question.options[:options_per_question]
+    if len(options) < options_per_question:
+        raise ValueError(f"AI provider generated a question with fewer than {options_per_question} options")
+    correct_count = sum(1 for option in options if option.is_correct)
+    if correct_count == 0:
+        raise ValueError("AI provider generated a question with no correct answer")
+
+    allow_multiple_answers = correct_count > 1
+    return QuizQuestionCreateDTO(
+        text=question.text.strip(),
+        order_index=order_index,
+        allow_multiple_answers=allow_multiple_answers,
+        multi_answer_mode=MultiAnswerModeEnum.OR if allow_multiple_answers else None,
+        options=[
+            QuizOptionCreateDTO(text=option.text.strip(), is_correct=option.is_correct, order_index=index)
+            for index, option in enumerate(options)
+        ],
+    )
 
 
 def _strip_json_fence(text: str) -> str:
